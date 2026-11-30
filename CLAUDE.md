@@ -48,6 +48,13 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - `SafeConnection` reads the `Sforce-Limit-Info: api-usage=N/M` header on every response, so `SafetyFloor` tracks usage without spending calls on `/limits`. The parser must not match `per-app-api-usage`.
 - REST GET URLs are limited to about 16k, so a REST SOQL query must stay under `REST_SOQL_MAX` (12k). Bulk allows 100k. `splitFieldGroups` splits wide objects into groups that each start with Id.
 
+## Query layer
+- Both sources yield `SourceItem { batch: { columns, rows: (string|null)[][] }, checkpoint, done }`. REST values are normalised to Bulk's CSV form (`toCell`): empty means null, booleans become `true`/`false`, and `+0000` datetimes become `Z`.
+- REST uses keyset pages (`WHERE Id > :last ORDER BY Id LIMIT 2000`, then follows nextRecordsUrl inside the page), so it can resume from `lastId`. It always yields a final item with `done: true`, even an empty one.
+- Bulk 2.0 pages (`maxRecords`, default 25k) are buffered and yielded whole with `nextLocator`. A body-stream failure refetches the same page. Use `stream.pipeline`, not `.pipe()`, or source errors hang the parser.
+- The planner uses REST below 50k approximate records, when the count is unknown, or when Bulk is unsupported. It switches to Bulk when the REST URL would be too long. It reports a `PlanProblem` (field `problem`) when an object is too wide for one query.
+- Deferred: the CSV fast path (piping Bulk CSV straight into the zip writer). Today everything is parsed and re-stringified.
+
 ## Git workflow
 - One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
@@ -59,7 +66,7 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
 - [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
 - [x] Discovery, field filter, limits (`engine/src/discovery`, `fields`, `limits`)
-- [ ] Planner, REST and Bulk 2.0 query
+- [x] Planner, REST and Bulk 2.0 query (`engine/src/planner`, `engine/src/query`)
 - [ ] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption
 - [ ] Runner, journal and resume, manifest
 - [ ] Files pipeline

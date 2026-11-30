@@ -15,3 +15,7 @@ export * from './fields/filter.js';
 export * from './limits/limits.js';
 export { buildSoql, soqlString, assertIdentifier } from './query/soql.js';
 export { restQuery, restQueryAll } from './query/rest.js';
+export * from './query/source.js';
+export { readRestKeyset, type RestKeysetOptions } from './query/rest-keyset.js';
+export { readBulk, waitForJob, BulkJobFailedError, BulkJobExpiredError, type BulkReadOptions } from './query/bulk2.js';
+export * from './planner/plan.js';
