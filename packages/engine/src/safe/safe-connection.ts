@@ -1,5 +1,6 @@
 import { ApiError, ApiLimitError, type SalesforceErrorBody } from '../errors.js';
 import { DEFAULT_RETRY, type RetryOptions, withRetry } from '../http/retry.js';
+import { type ApiUsage, parseLimitInfo } from '../limits/limits.js';
 import { checkRequest } from './allowlist.js';
 import type { HttpRequest, Transport } from './types.js';
 
@@ -61,6 +62,8 @@ export class SafeConnection {
   readonly #retry: RetryOptions;
   public readonly apiVersion: string;
   #requestCount = 0;
+  #apiUsage: ApiUsage | undefined;
+  readonly #usageListeners = new Set<(u: ApiUsage) => void>();
 
   public constructor(transport: Transport, opts: SafeConnectionOptions) {
     if (!/^\d{2,3}\.\d$/.test(opts.apiVersion)) throw new Error(`Invalid API version "${opts.apiVersion}"`);
@@ -72,6 +75,17 @@ export class SafeConnection {
   /** Number of HTTP requests actually sent (including retries). Used for API budget accounting. */
   public get requestCount(): number {
     return this.#requestCount;
+  }
+
+  /** Latest org-wide daily API usage reported by Salesforce in the `Sforce-Limit-Info` header. */
+  public get apiUsage(): ApiUsage | undefined {
+    return this.#apiUsage;
+  }
+
+  /** Subscribe to API-usage updates (used by the safety floor). Returns an unsubscribe function. */
+  public onApiUsage(fn: (u: ApiUsage) => void): () => void {
+    this.#usageListeners.add(fn);
+    return () => this.#usageListeners.delete(fn);
   }
 
   /** Build `/services/data/vXX.X/<rel>`. */
@@ -94,6 +108,11 @@ export class SafeConnection {
     return withRetry(async () => {
       this.#requestCount++;
       const res = await this.#transport.request(req);
+      const usage = parseLimitInfo(res.headers.get('sforce-limit-info'));
+      if (usage) {
+        this.#apiUsage = usage;
+        for (const fn of this.#usageListeners) fn(usage);
+      }
       if (!res.ok) throw await toApiError(res, req.path);
       return res;
     }, opts);
