@@ -129,7 +129,11 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] Runner, journal and resume, manifest (`engine/src/runner`, `engine/src/manifest`)
 - [x] Files pipeline (`engine/src/files`)
 - [x] CLI commands and profile schema (`plugin/src/commands/exfil/*`, `engine/src/profile`, `engine/src/diag`)
-- [ ] Integration tests. These need the org: the user registers a Developer Edition org, then runs `sf org login web -a sfx-dev`.
+- [~] Integration tests: `engine/test/integration/real-org.test.ts` is written (read-only, skipped unless `SFX_IT_ORG` is set). Still to do once the org exists:
+  - Run them: `SFX_IT_ORG=sfx-dev pnpm test:it`
+  - Phase 0 auth and refresh spikes against the real org
+  - A seed script for the dev org (custom object with compound, currency and time fields, files and notes), guarded to refuse production
+  - Refine `registry.json` from real results
 
 ## Key facts learned (details in docs/spikes.md)
 - Native deps are ABI-independent (N-API prebuilds). Keep `onlyBuiltDependencies: []` in `pnpm-workspace.yaml`, because listing better-sqlite3 forces a failing node-gyp build.
@@ -137,6 +141,9 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - Bulk 2.0 results are kept for 7 days. On resume, re-run a job that is older than about 6.5 days or returns 404.
 - **Third-party plugin signing is impossible.** plugin-trust only accepts keys hosted on developer.salesforce.com or cli-assets.heroku.com. Release unsigned with npm provenance and document `sf plugins trust allowlist add --name sf-exfil`.
 - The plugin is linked into the local sf CLI (`sf plugins link packages/plugin`). Run `pnpm build` first, because the linked ESM plugin runs from `dist/`.
+
+## Performance (benchmarked 2026-11-30, 200k rows × 20 cols)
+- SQLite writes about 210k rows/s, DuckDB about 150k rows/s and CSV zip about 195k rows/s; commits take well under a second. Salesforce download speed will be the bottleneck, not the writers.
 
 ## Open questions / notes
 - Publishing: the plugin depends on `@sf-exfil/engine` (a private workspace package). Before publishing, either bundle the engine into the plugin or publish it under a scope. Decide before the first release.
