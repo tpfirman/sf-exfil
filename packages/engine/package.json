@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@duckdb/node-api": "2.0.0-r.1",
+    "@salesforce/core": "9.4.6",
     "better-sqlite3-multiple-ciphers": "13.1.1"
   }
 }

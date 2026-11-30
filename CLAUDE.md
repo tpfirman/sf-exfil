@@ -33,6 +33,14 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 4. **No org data in the repo.** Fixtures are synthetic or scrubbed. Org IDs, usernames and instance URLs are replaced with obvious fakes (`00D000000000000AAA`, `user@example.com`, `https://example.my.salesforce.com`).
 5. **Encryption passwords are never stored.**
 
+## Read-only guard (engine/src/safe/allowlist.ts)
+- GET is allowed only on an explicit list of resources (`sobjects`, `query`, `queryAll`, `limits`, `jobs/query`, and the version roots). That is deliberate: `GET tooling/executeAnonymous` runs Apex. Add a resource only with tests.
+- POST is allowed only for creating `jobs/query` (SELECT, query or queryAll) and for a `composite/batch` whose sub-requests are all allowed GETs. PATCH (`{"state":"Aborted"}` only) and DELETE are allowed only on query jobs this run created or adopted from the journal.
+- Rejected outright: `_HttpMethod` overrides, override headers, absolute URLs, traversal and encoded separators.
+- Tests: `allowlist.test.ts` holds the catalogue of write paths. When you add an endpoint, add its write variants there. Disabling the guard makes about 70 tests fail, which is a quick mutation check.
+- `FetchTransport` never follows redirects (the bearer token could leak). On a 401 it refreshes once (single-flight) via `org.refreshAuth()`.
+- Tests use `FakeTransport` with `NO_WAIT` retry options (`engine/src/test/fake-transport.ts`).
+
 ## Git workflow
 - One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
@@ -42,7 +50,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] M1.1 scaffold: monorepo, toolchain, CI matrix (unverified until pushed), stub `exfil diag`
 - [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
-- [ ] SafeConnection, transport, retry
+- [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
 - [ ] Discovery, field filter, limits
 - [ ] Planner, REST and Bulk 2.0 query
 - [ ] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption
