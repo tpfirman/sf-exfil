@@ -19,3 +19,6 @@ export * from './query/source.js';
 export { readRestKeyset, type RestKeysetOptions } from './query/rest-keyset.js';
 export { readBulk, waitForJob, BulkJobFailedError, BulkJobExpiredError, type BulkReadOptions } from './query/bulk2.js';
 export * from './planner/plan.js';
+export * from './writers/types.js';
+export { WRITERS, getWriter } from './writers/registry.js';
+export { logicalType, type LogicalType } from './writers/type-mapper.js';

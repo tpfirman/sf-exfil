@@ -1,0 +1,130 @@
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { stringify } from 'csv-stringify/sync';
+import type { Cell, RecordBatch } from '../query/source.js';
+import {
+  type BeginOptions,
+  columnMapper,
+  type FinalizeInput,
+  type MetaTable,
+  type ObjectSchema,
+  type ObjectSink,
+  type Writer,
+  type WriterContext,
+  type WriterFactory,
+} from './types.js';
+import { writeZip, type ZipEntry } from './zip.js';
+
+const PAGE_RE = /^(\d{8})\.csv$/;
+
+function csv(rows: Cell[][]): string {
+  return stringify(rows, { cast: { boolean: (b) => (b ? 'true' : 'false') }, record_delimiter: '\n' });
+}
+
+class CsvSink implements ObjectSink {
+  #seq: number;
+  #rows = 0;
+  public constructor(
+    private readonly schema: ObjectSchema,
+    private readonly partsDir: string,
+    private readonly finalFile: string,
+    startSeq: number,
+    rowsSoFar: number,
+  ) {
+    this.#seq = startSeq;
+    this.#rows = rowsSoFar;
+  }
+
+  public async writePage(batch: RecordBatch): Promise<number> {
+    const map = columnMapper(this.schema, batch.columns);
+    const seq = ++this.#seq;
+    const file = path.join(this.partsDir, `${String(seq).padStart(8, '0')}.csv`);
+    await writeFile(`${file}.tmp`, csv(batch.rows.map(map)), { mode: 0o600 });
+    await rename(`${file}.tmp`, file);
+    this.#rows += batch.rows.length;
+    return seq;
+  }
+
+  public async commit(): Promise<{ rows: number }> {
+    const pages = (await readdir(this.partsDir)).filter((f) => PAGE_RE.test(f)).sort();
+    const tmp = `${this.finalFile}.tmp`;
+    const out = createWriteStream(tmp, { mode: 0o600 });
+    out.write(csv([this.schema.fields.map((f) => f.name)]));
+    for (const p of pages) {
+      const file = path.join(this.partsDir, p);
+      await pipeline(createReadStream(file), out, { end: false });
+    }
+    await new Promise<void>((resolve, reject) => out.end((e?: Error | null) => (e ? reject(e) : resolve())));
+    await rename(tmp, this.finalFile);
+    await rm(this.partsDir, { recursive: true, force: true });
+    return { rows: this.#rows };
+  }
+
+  public async abort(): Promise<void> {
+    await rm(this.partsDir, { recursive: true, force: true });
+  }
+}
+
+export class CsvZipWriter implements Writer {
+  public readonly id = 'csv-zip' as const;
+  public readonly outputPath: string;
+  readonly #partsRoot: string;
+  readonly #tablesDir: string;
+
+  public constructor(private readonly ctx: WriterContext) {
+    this.outputPath = path.join(ctx.outDir, `${ctx.baseName}.zip`);
+    this.#partsRoot = path.join(ctx.workDir, 'csv-parts');
+    this.#tablesDir = path.join(ctx.workDir, 'csv');
+  }
+
+  public async open(): Promise<void> {
+    await mkdir(this.#partsRoot, { recursive: true, mode: 0o700 });
+    await mkdir(this.#tablesDir, { recursive: true, mode: 0o700 });
+  }
+
+  public async beginObject(schema: ObjectSchema, opts: BeginOptions = {}): Promise<ObjectSink> {
+    const dir = path.join(this.#partsRoot, schema.object);
+    const keep = opts.afterPage;
+    if (keep === undefined) {
+      await rm(dir, { recursive: true, force: true });
+    } else {
+      for (const f of await readdir(dir).catch(() => [] as string[])) {
+        const m = PAGE_RE.exec(f);
+        if (!m || Number(m[1]) > keep) await unlink(path.join(dir, f));
+      }
+    }
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    return new CsvSink(schema, dir, path.join(this.#tablesDir, `${schema.object}.csv`), keep ?? 0, keep === undefined ? 0 : (opts.rowsSoFar ?? 0));
+  }
+
+  public async writeMetaTable(name: MetaTable, columns: string[], rows: Cell[][]): Promise<void> {
+    await writeFile(path.join(this.#tablesDir, `${name}.csv`), csv([columns, ...rows]), { mode: 0o600 });
+  }
+
+  public async close(input: FinalizeInput): Promise<string[]> {
+    const entries: ZipEntry[] = [];
+    for (const f of (await readdir(this.#tablesDir)).sort()) {
+      if (f.endsWith('.csv')) entries.push({ name: f, file: path.join(this.#tablesDir, f) });
+    }
+    entries.push({ name: 'manifest.json', content: JSON.stringify(input.manifest, null, 2) });
+    if (input.filesDir) entries.push({ name: 'files', dir: input.filesDir });
+    await writeZip(this.outputPath, entries, this.ctx.password);
+    // The zip is the deliverable; remove plaintext intermediates.
+    await rm(this.#tablesDir, { recursive: true, force: true });
+    await rm(this.#partsRoot, { recursive: true, force: true });
+    return [this.outputPath];
+  }
+
+  public async dispose(): Promise<void> {}
+}
+
+export const csvZipFactory: WriterFactory = {
+  id: 'csv-zip',
+  label: 'CSV (zip)',
+  description: 'One CSV per object in a single zip (zip64), optional AES-256 encryption. Always a full snapshot.',
+  capabilities: { typed: false, inPlace: false, encryption: true },
+  optionsSchema: { type: 'object', properties: {} },
+  create: (ctx) => new CsvZipWriter(ctx),
+};
