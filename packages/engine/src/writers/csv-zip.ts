@@ -1,7 +1,7 @@
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
+import { once } from 'node:events';
 import { stringify } from 'csv-stringify/sync';
 import type { Cell, RecordBatch } from '../query/source.js';
 import {
@@ -52,9 +52,11 @@ class CsvSink implements ObjectSink {
     const tmp = `${this.finalFile}.tmp`;
     const out = createWriteStream(tmp, { mode: 0o600 });
     out.write(csv([this.schema.fields.map((f) => f.name)]));
+    // Manual copy with backpressure: one listener set for the whole object, however many pages.
     for (const p of pages) {
-      const file = path.join(this.partsDir, p);
-      await pipeline(createReadStream(file), out, { end: false });
+      for await (const chunk of createReadStream(path.join(this.partsDir, p))) {
+        if (!out.write(chunk)) await once(out, 'drain');
+      }
     }
     await new Promise<void>((resolve, reject) => out.end((e?: Error | null) => (e ? reject(e) : resolve())));
     await rename(tmp, this.finalFile);
