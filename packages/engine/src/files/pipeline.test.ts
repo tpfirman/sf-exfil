@@ -1,0 +1,156 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { OrgInfo } from '../auth/org.js';
+import type { RunConfig } from '../runner/config.js';
+import { runExport } from '../runner/run.js';
+import { SafeConnection } from '../safe/safe-connection.js';
+import { FakeOrg, fields } from '../test/fake-org.js';
+import { NO_WAIT, json } from '../test/fake-transport.js';
+import { readSqliteTable, readZip } from '../test/read-output.js';
+import { contentVersionFilter, createFilesStage } from './pipeline.js';
+
+const ORG: OrgInfo = { orgId: '00D000000000000AAA', username: 'user@example.com', instanceUrl: 'https://example.my.salesforce.com', apiVersion: '62.0', isSandbox: false };
+const md5 = (s: string) => createHash('md5').update(s).digest('hex');
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+const BLOBS: Record<string, string> = {
+  '068000000000000001': 'PDF v2 bytes',
+  '068000000000000002': 'PDF v1 bytes (old version)',
+  '068000000000000003': '<p>Meeting <b>notes</b></p>',
+  '068000000000000004': 'corrupted?',
+  '068000000000000005': 'never arrives',
+  '00P000000000000001': 'legacy attachment body',
+};
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'sfx-files-'));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+function org() {
+  const o = new FakeOrg();
+  o.add({ describe: { name: 'Account', label: 'Account', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Name', 'string']) }, records: [{ Id: '001000000000000001', Name: 'Acme' }] });
+  o.add({
+    describe: { name: 'ContentVersion', label: 'Content Version', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Title', 'string'], ['VersionData', 'base64']) },
+    records: [
+      { Id: '068000000000000001', ContentDocumentId: '069000000000000001', Title: 'Report', PathOnClient: 'C:\\Users\\x\\Report.pdf', FileExtension: 'pdf', FileType: 'PDF', ContentSize: 12, Checksum: md5(BLOBS['068000000000000001'] ?? ''), IsLatest: true },
+      { Id: '068000000000000002', ContentDocumentId: '069000000000000001', Title: 'Report', PathOnClient: 'Report.pdf', FileExtension: 'pdf', FileType: 'PDF', ContentSize: 26, Checksum: md5('x'), IsLatest: false },
+      { Id: '068000000000000003', ContentDocumentId: '069000000000000002', Title: 'Call notes', PathOnClient: null, FileExtension: 'snote', FileType: 'SNOTE', ContentSize: 27, Checksum: md5(BLOBS['068000000000000003'] ?? ''), IsLatest: true },
+      { Id: '068000000000000004', ContentDocumentId: '069000000000000003', Title: 'Bad', PathOnClient: 'bad.png', FileExtension: 'png', FileType: 'PNG', ContentSize: 10, Checksum: md5('different'), IsLatest: true },
+      { Id: '068000000000000005', ContentDocumentId: '069000000000000004', Title: 'Gone', PathOnClient: 'gone.txt', FileExtension: 'txt', FileType: 'TEXT', ContentSize: 13, Checksum: null, IsLatest: true },
+    ],
+  });
+  o.add({
+    describe: { name: 'Attachment', label: 'Attachment', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Name', 'string'], ['Body', 'base64']) },
+    records: [{ Id: '00P000000000000001', ParentId: '001000000000000001', Name: 'contract.docx', ContentType: 'application/msword', BodyLength: 22 }],
+  });
+  o.add({
+    describe: { name: 'ContentDocumentLink', label: 'Link', custom: false, queryable: true, fields: fields(['Id', 'id']) },
+    records: [
+      { Id: '06A000000000000001', ContentDocumentId: '069000000000000001', LinkedEntityId: '001000000000000001', ShareType: 'V', Visibility: 'AllUsers' },
+      { Id: '06A000000000000002', ContentDocumentId: '069000000000000999', LinkedEntityId: '001000000000000002', ShareType: 'V', Visibility: 'AllUsers' },
+    ],
+  });
+  (o.perms as Record<string, boolean>)['PermissionsQueryAllFiles'] = true;
+  const downloads: string[] = [];
+  o.transport.on('GET', /\/sobjects\/(ContentVersion|Attachment)\/(\w+)\/(VersionData|Body)$/, (_r, m) => {
+    const id = m[2] ?? '';
+    downloads.push(id);
+    if (id === '068000000000000005') return json([{ errorCode: 'NOT_FOUND', message: 'The requested resource does not exist' }], 404);
+    return new Response(BLOBS[id] ?? '', { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+  });
+  return { o, downloads };
+}
+
+function cfg(over: Partial<RunConfig> = {}): RunConfig {
+  return { objects: ['Account', 'ContentVersion'], writer: 'sqlite', outDir: path.join(dir, 'out'), baseName: 'export', files: { enabled: true }, ...over };
+}
+
+function deps(o: FakeOrg, extra: Record<string, unknown> = {}) {
+  return {
+    conn: new SafeConnection(o.transport, { apiVersion: '62.0', retry: NO_WAIT }),
+    org: ORG,
+    toolVersion: '0.0.0-test',
+    cacheDir: path.join(dir, 'cache'),
+    files: createFilesStage({ sleep: async () => {} }),
+    tuning: { sleep: async () => {} },
+    ...extra,
+  };
+}
+
+describe('contentVersionFilter', () => {
+  it('builds filters from options', () => {
+    expect(contentVersionFilter({ enabled: true })).toBe('IsLatest = true');
+    expect(contentVersionFilter({ enabled: true, latestOnly: false })).toBeUndefined();
+    expect(contentVersionFilter({ enabled: true, maxSizeBytes: 1000, includeTypes: ['pdf'], excludeTypes: ["x'y"] })).toBe(
+      "IsLatest = true AND ContentSize <= 1000 AND FileType IN ('PDF') AND (NOT FileType IN ('X\\'Y'))",
+    );
+  });
+});
+
+describe('files pipeline', () => {
+  it('downloads latest versions, notes and attachments with checksums and links', async () => {
+    const { o, downloads } = org();
+    const r = await runExport(cfg(), deps(o));
+    expect(r.status).toBe('complete');
+    expect(downloads.sort()).toEqual(['00P000000000000001', '068000000000000001', '068000000000000003', '068000000000000004', '068000000000000005']);
+    const out = path.join(dir, 'out');
+    expect(await readFile(path.join(out, 'files/069000000000000001/068000000000000001_Report.pdf'), 'utf8')).toBe('PDF v2 bytes');
+    expect(await readFile(path.join(out, 'files/069000000000000002/068000000000000003_Call notes.html'), 'utf8')).toContain('<b>notes</b>');
+    expect(await readFile(path.join(out, 'files/Attachment/001000000000000001/00P000000000000001_contract.docx'), 'utf8')).toBe('legacy attachment body');
+
+    expect(r.manifest.files).toMatchObject({ count: 5, downloaded: 4, failed: 1, checksumMatches: 2, checksumMismatches: 1 });
+    expect(r.manifest.files?.failures[0]?.id).toBe('068000000000000005');
+    expect(r.manifest.warnings.join(' ')).toMatch(/did not match/);
+
+    const db = path.join(out, 'export.sqlite');
+    const files = readSqliteTable(db, '_files').rows;
+    const report = files.find((x) => x['record_id'] === '068000000000000001');
+    expect(report).toMatchObject({ object: 'ContentVersion', checksum_ok: 'true', sha256: sha('PDF v2 bytes'), local_path: 'files/069000000000000001/068000000000000001_Report.pdf' });
+    expect(files.find((x) => x['record_id'] === '00P000000000000001')).toMatchObject({ object: 'Attachment', parent_id: '001000000000000001', checksum_ok: null });
+    const links = readSqliteTable(db, '_file_links').rows;
+    expect(links.map((x) => x['linked_entity_id'])).toEqual(['001000000000000001']);
+    // ContentVersion metadata rows are exported as a normal object, without the binary field.
+    const cv = readSqliteTable(db, 'ContentVersion');
+    expect(cv.columns.map((c) => c.name)).not.toContain('VersionData');
+  });
+
+  it('applies type and size filters', async () => {
+    const { o, downloads } = org();
+    await runExport(cfg({ files: { enabled: true, includeTypes: ['pdf'], attachments: false } }), deps(o));
+    expect(downloads).toEqual(['068000000000000001']);
+  });
+
+  it('puts files inside the csv zip', async () => {
+    const { o } = org();
+    await runExport(cfg({ writer: 'csv-zip' }), deps(o));
+    const zip = await readZip(path.join(dir, 'out', 'export.zip'));
+    expect(zip.get('files/069000000000000001/068000000000000001_Report.pdf')?.toString()).toBe('PDF v2 bytes');
+    expect(zip.has('_files.csv')).toBe(true);
+    expect(zip.has('_file_links.csv')).toBe(true);
+  });
+
+  it('resumes downloads without fetching completed files again', async () => {
+    const { o, downloads } = org();
+    const ac = new AbortController();
+    const first = await runExport(
+      cfg({ concurrency: { files: 1 } }),
+      deps(o, { signal: ac.signal, onEvent: () => downloads.length >= 2 && ac.abort() }),
+    );
+    expect(first.status).toBe('paused');
+    const before = downloads.length;
+    expect(before).toBeGreaterThanOrEqual(2);
+    const second = await runExport(cfg({ concurrency: { files: 1 } }), deps(o));
+    expect(second.status).toBe('complete');
+    const again = downloads.slice(before);
+    expect(new Set(again).size).toBe(again.length);
+    expect(second.manifest.files?.downloaded).toBe(4);
+    expect(downloads.filter((d) => d === '068000000000000001')).toHaveLength(1);
+  });
+});

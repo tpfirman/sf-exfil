@@ -99,18 +99,21 @@ export class FakeOrg {
     const object = this.objects.get(m[2] ?? '');
     if (!object) return this.#ok([{ errorCode: 'INVALID_TYPE', message: `sObject type '${m[2]}' is not supported.` }], 400);
     if (object.queryError) return this.#ok([object.queryError], object.queryError.status);
-    const after = /Id > '([^']+)'/.exec(m[3] ?? '')?.[1];
+    const preds = whereToPredicates(m[3]);
     const sorted = [...object.records].sort((a, b) => String(a['Id']).localeCompare(String(b['Id'])));
-    const rows = sorted.filter((r) => !after || String(r['Id']) > after);
+    const rows = sorted.filter((r) => preds.every((p) => p(r)));
     return { object, fields: (m[1] ?? '').split(', '), rows, ...(m[4] ? { limit: Number(m[4]) } : {}) };
   }
 
   #query(soql: string): Response {
     if (soql.startsWith('SELECT PermissionsViewAllData')) return this.#ok({ totalSize: 1, done: true, records: [{ attributes: {}, ...this.perms }] });
-    const count = /^SELECT COUNT\(\) FROM (\w+)/.exec(soql);
+    const count = /^SELECT COUNT\(\) FROM (\w+)(?: WHERE (.+))?$/.exec(soql);
     if (count) {
       const o = this.objects.get(count[1] ?? '');
-      return o ? this.#ok({ totalSize: o.records.length, done: true, records: [] }) : this.#ok([{ errorCode: 'INVALID_TYPE', message: 'nope' }], 400);
+      const preds = whereToPredicates(count[2]);
+      return o
+        ? this.#ok({ totalSize: o.records.filter((r) => preds.every((p) => p(r))).length, done: true, records: [] })
+        : this.#ok([{ errorCode: 'INVALID_TYPE', message: 'nope' }], 400);
     }
     const sel = this.#select(soql);
     if (sel instanceof Response) return sel;
@@ -161,4 +164,43 @@ export function fields(...defs: Array<[string, string]>): FieldDescribe[] {
 
 export function makeRecords(prefix: string, n: number, extra: (i: number) => FakeRecord = () => ({})): FakeRecord[] {
   return Array.from({ length: n }, (_, i) => ({ Id: `${prefix}${String(i + 1).padStart(15 - prefix.length + 3, '0')}`, ...extra(i) }));
+}
+
+type Pred = (r: FakeRecord) => boolean;
+
+function literal(v: string): string | number | boolean {
+  const t = v.trim();
+  if (t === 'true' || t === 'false') return t === 'true';
+  if (/^'.*'$/.test(t)) return t.slice(1, -1).replace(/\\'/g, "'");
+  return Number(t);
+}
+
+/** Tiny WHERE evaluator for the clauses sf-exfil generates: =, >, <=, IN, NOT IN joined by AND. */
+export function whereToPredicates(where: string | undefined): Pred[] {
+  if (!where) return [];
+  return where.split(' AND ').map((raw): Pred => {
+    let c = raw.trim();
+    let negate = false;
+    const count = (ch: string) => c.split(ch).length - 1;
+    while (c.startsWith('(')) c = c.slice(1).trim();
+    while (c.endsWith(')') && count(')') > count('(')) c = c.slice(0, -1).trim();
+    if (c.startsWith('NOT ')) {
+      negate = true;
+      c = c.slice(4).trim();
+    }
+    const inm = /^(\w+) IN \((.*)\)$/.exec(c);
+    if (inm) {
+      const vals = (inm[2] ?? '').split(',').map((x) => String(literal(x)).toUpperCase());
+      return (r) => vals.includes(String(r[inm[1] ?? ''] ?? '').toUpperCase()) !== negate;
+    }
+    const m = /^(\w+) (=|>|<=) (.+)$/.exec(c);
+    if (!m) return () => true; // unknown clause (e.g. registry filters) — ignore in the fake
+    const [, field = '', op, v = ''] = m;
+    const want = literal(v);
+    return (r) => {
+      const got = r[field];
+      const ok = op === '=' ? got === want : op === '>' ? String(got) > String(want) : Number(got) <= Number(want);
+      return ok !== negate;
+    };
+  });
 }

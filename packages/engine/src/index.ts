@@ -26,3 +26,5 @@ export * from './runner/config.js';
 export { runExport, type RunEvent, type RunDeps, type RunResult, type RunPhase, type FilesStage, type FilesStageContext } from './runner/run.js';
 export { Journal, hashConfig, type RunStatus } from './runner/journal.js';
 export * from './manifest/manifest.js';
+export { createFilesStage, contentVersionFilter, fetchLinks, type FileItem } from './files/pipeline.js';
+export { safeFileName } from './files/naming.js';
