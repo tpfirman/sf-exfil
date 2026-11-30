@@ -17,13 +17,63 @@
 - For a complete export, the running user needs **View All Data** and **API Enabled**.
   Without them, sharing rules and field-level security silently limit what you get. sf-exfil warns you.
 
-## Usage (planned)
+## Install
+
+sf-exfil is not published yet. When it is:
 
 ```sh
+sf plugins install sf-exfil
+```
+
+Salesforce only accepts plugin signatures hosted on its own domains, so no third-party plugin can be "signed" (see [docs/spikes.md](docs/spikes.md)). You will be asked to confirm the install once. To skip the prompt, add the plugin to the allowlist with `sf plugins trust allowlist add --name sf-exfil`. Releases are published with npm provenance, which ties each package to its source commit.
+
+## Usage
+
+```sh
+# What can be exported?
 sf exfil objects list -o myOrg
+
+# Quick export of all business data to DuckDB in ~/sf-exfil/<alias>/
+sf exfil run -o myOrg
+
+# Repeatable export from a profile
+sf exfil profile init -o myOrg -f prod.json      # edit prod.json
 sf exfil run --profile prod.json
+
+# Specific objects to a CSV zip, encrypted
+SF_EXFIL_PASSWORD=... sf exfil run -o myOrg --objects Account,Contact,Opportunity --writer csv-zip --encrypt
+
+# Diagnostics to paste into a GitHub issue (sanitised; nothing is sent anywhere)
 sf exfil diag
 ```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Complete |
+| 2 | Partial: some objects or files failed (see the summary and manifest) |
+| 3 | Paused: API safety floor reached, Ctrl+C, or an auth or network problem. **Re-run the same command to resume.** |
+
+### Outputs
+
+- **DuckDB / SQLite**: one file per profile (`<alias>.duckdb`). Each run replaces the tables in place. The file also contains:
+  - `_runs`: run history
+  - `_manifest`: each run's manifest
+  - `_relationships`: lookup field → parent object
+  - `_fields`: the fields that were exported or skipped, and why
+  - `_files` and `_file_links`: when files are included
+- **CSV zip**: a dated snapshot (`<alias>-<date>.zip`) with one CSV per object plus the same metadata tables, `manifest.json` and `files/`.
+- **Files**: `files/<ContentDocumentId>/<VersionId>_<name>`. The MD5 is checked against Salesforce's checksum, and a SHA-256 is recorded too.
+- **Encryption** (`--encrypt`):
+  - CSV zip: AES-256 zip
+  - SQLite: SQLCipher v4
+  - DuckDB: native encryption
+  - Downloaded files: an AES-256 `<name>-files.zip` alongside the database
+
+### Safety
+
+- **Read-only.** A request allowlist blocks anything that could change org data, before it is sent.
+- **Safety floor.** The run pauses if the org's remaining daily API calls drop below 20% (`safetyFloorPct`), so your integrations keep working.
+- **Live data.** Expected and exported counts can differ slightly, because the org is live while the export runs.
 
 ## Development
 

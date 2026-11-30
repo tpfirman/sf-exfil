@@ -35,6 +35,11 @@ export async function connectToOrg(
   } catch (e) {
     throw new AuthError(`No usable sf CLI login found for "${aliasOrUsername}" (${(e as Error).name}).`);
   }
+  return connectWithOrg(org, opts);
+}
+
+/** Same as connectToOrg, for callers that already resolved an Org (e.g. the `--target-org` flag). */
+export async function connectWithOrg(org: Org, opts: ConnectOptions = {}): Promise<{ conn: SafeConnection; info: OrgInfo }> {
   const jsforce = org.getConnection(opts.apiVersion);
 
   const transport = new FetchTransport(

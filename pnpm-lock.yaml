@@ -35,6 +35,9 @@ importers:
       '@salesforce/core':
         specifier: 9.4.6
         version: 9.4.6
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
       archiver:
         specifier: 7.0.1
         version: 7.0.1(bare-buffer@3.7.4)

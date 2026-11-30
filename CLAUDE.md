@@ -99,6 +99,20 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - Metadata tables: `_files` (with `local_path`, `sha256`, `checksum_ok`) and `_file_links` (ContentDocumentLink queried as `ContentDocumentId IN (…)` in batches of 200).
 - It warns if the user lacks "Query All Files". Stage warnings must go through the context `emit`, which routes them to the manifest.
 
+## CLI (packages/plugin)
+- Commands:
+  - `exfil run`: a profile and/or flags (flags win). Ctrl+C pauses once, and a second press exits with 130. Exit codes: 0 complete, 2 partial, 3 paused.
+  - `exfil objects list`
+  - `exfil profile init`
+  - `exfil diag`
+- Commands stay thin: profile parsing and validation (ajv) and `resolveProfile` defaults live in the engine, so the UI can reuse them.
+  - Default output folder: `~/sf-exfil/{alias}`
+  - DB file name: `{alias}` (updated in place)
+  - CSV zip name: `{alias}-{date}`
+- The encryption password comes from `SF_EXFIL_PASSWORD`, or is prompted twice with `secretPrompt`. It must be at least 8 characters.
+- Failures save a sanitised `~/.sf-exfil/last-error.json` (type and file-name-only stack, no message). `diag` prints it.
+- Local try-out: run `pnpm build` from the repo root, because the mise shims only work inside the repo. Then `sf exfil …` uses the linked plugin.
+
 ## Git workflow
 - One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
@@ -114,8 +128,8 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption (`engine/src/writers`)
 - [x] Runner, journal and resume, manifest (`engine/src/runner`, `engine/src/manifest`)
 - [x] Files pipeline (`engine/src/files`)
-- [ ] CLI commands and profile schema
-- [ ] Integration tests (needs the org)
+- [x] CLI commands and profile schema (`plugin/src/commands/exfil/*`, `engine/src/profile`, `engine/src/diag`)
+- [ ] Integration tests. These need the org: the user registers a Developer Edition org, then runs `sf org login web -a sfx-dev`.
 
 ## Key facts learned (details in docs/spikes.md)
 - Native deps are ABI-independent (N-API prebuilds). Keep `onlyBuiltDependencies: []` in `pnpm-workspace.yaml`, because listing better-sqlite3 forces a failing node-gyp build.
