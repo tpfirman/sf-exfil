@@ -1,0 +1,50 @@
+{
+  "name": "sf-exfil",
+  "version": "0.0.0",
+  "description": "Salesforce CLI plugin: read-only export of org data to CSV zip, DuckDB or SQLite using your existing sf CLI login.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "author": "tpfirman",
+  "repository": "tpfirman/sf-exfil",
+  "keywords": [
+    "sf-plugin",
+    "salesforce",
+    "export",
+    "backup",
+    "duckdb",
+    "sqlite"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": "./dist/index.js",
+  "files": [
+    "dist",
+    "messages",
+    "oclif.manifest.json"
+  ],
+  "oclif": {
+    "commands": "./dist/commands",
+    "bin": "sf",
+    "topicSeparator": " ",
+    "topics": {
+      "exfil": {
+        "description": "Read-only export of Salesforce org data."
+      },
+      "exfil:objects": {
+        "description": "Inspect exportable objects in an org."
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@oclif/core": "5.1.12",
+    "@salesforce/core": "9.4.6",
+    "@salesforce/sf-plugins-core": "13.0.9",
+    "@sf-exfil/engine": "workspace:*"
+  }
+}

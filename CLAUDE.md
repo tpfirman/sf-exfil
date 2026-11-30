@@ -1,0 +1,55 @@
+# CLAUDE.md — sf-exfil
+
+Read-only Salesforce data export tool, delivered as an **sf CLI plugin** with a TypeScript engine (and, later, a local web UI). MIT. The repo is private now and **will be published**, so treat everything committed as public.
+
+Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [docs/spikes.md](docs/spikes.md).
+
+## Toolchain
+- Node 22 LTS and pnpm 10, pinned in `.mise.toml`. mise is installed user-local at `~/.local/bin/mise`.
+- Non-interactive shells don't activate mise. Prefix commands with
+  `export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH";`
+- Dependencies are pinned exactly (`.npmrc` has `save-exact=true`). When adding a dependency, pick a version **at least two weeks old**.
+- TypeScript is held at 6.0.x because typescript-eslint 8.x does not support TS 7 yet.
+
+## Commands
+| Command | Purpose |
+|---|---|
+| `pnpm check` | Typecheck, lint and unit tests. **Run it before every commit and regularly while working.** |
+| `pnpm test` | vitest `unit` project: `packages/*/src/**/*.test.ts` |
+| `pnpm test:it` | vitest `integration` project: `packages/*/test/integration/**`. Needs `SFX_IT_ORG=<alias>`. |
+| `pnpm build` | `tsc` to `dist/` per package |
+
+## Layout
+- `packages/engine` (`@sf-exfil/engine`): pure TS library with no UI or oclif dependencies. All export logic lives here.
+- `packages/plugin` (`sf-exfil`, the npm package that gets published): oclif commands under the `exfil` topic. Commands are kept thin; they call into the engine.
+- `packages/ui`: placeholder for M2.
+- **Cross-package imports use the `source` export condition.** `tsconfig.base.json` sets `customConditions: ["source"]` and vitest resolves `source`, so typecheck and tests read the engine's `src/` directly without building it. `tsconfig.build.json` clears the condition, so builds use `dist/`. Every package `exports` entry must list `types`, `source` and `default`.
+- ESM everywhere (`"type": "module"`, NodeNext). Relative imports need a `.js` suffix.
+
+## Hard invariants (do not break)
+1. **Read-only.** Every Salesforce HTTP request goes through `SafeConnection` and its allowlist. Raw jsforce and `Connection` may only be imported in `packages/engine/src/auth/`, and ESLint `no-restricted-imports` enforces this. Any change to the allowlist needs a test that tries the write path and sees it blocked.
+2. **Tokens stay in memory.** They never go into the journal, manifest, logs, profiles, error messages or diag output.
+3. **No telemetry.** `sf exfil diag` output contains tool, Node and OS versions and error types only: no org data, object names, tokens or paths.
+4. **No org data in the repo.** Fixtures are synthetic or scrubbed. Org IDs, usernames and instance URLs are replaced with obvious fakes (`00D000000000000AAA`, `user@example.com`, `https://example.my.salesforce.com`).
+5. **Encryption passwords are never stored.**
+
+## Git workflow
+- One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
+- `pnpm check` must pass before each commit.
+- Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
+
+## Status
+Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
+- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (unverified until pushed), stub `exfil diag`
+- [ ] Phase 0 spikes. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
+- [ ] SafeConnection, transport, retry
+- [ ] Discovery, field filter, limits
+- [ ] Planner, REST and Bulk 2.0 query
+- [ ] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption
+- [ ] Runner, journal and resume, manifest
+- [ ] Files pipeline
+- [ ] CLI commands and profile schema
+- [ ] Integration tests (needs the org)
+
+## Open questions / notes
+- Publishing: the plugin depends on `@sf-exfil/engine` (a private workspace package). Before publishing, either bundle the engine into the plugin or publish it under a scope. Decide before the first release.
