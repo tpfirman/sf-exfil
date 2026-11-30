@@ -41,6 +41,13 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - `FetchTransport` never follows redirects (the bearer token could leak). On a 401 it refreshes once (single-flight) via `org.refreshAuth()`.
 - Tests use `FakeTransport` with `NO_WAIT` retry options (`engine/src/test/fake-transport.ts`).
 
+## Discovery notes
+- `discovery/registry.json` is the special-case registry (required filters, Bulk-unsupported objects, system objects and suffixes, files-pipeline objects). It's best-effort: refine it from real-org integration runs rather than adding code branches.
+- Categories are standard, custom, managed (namespace from `ns__X__c`), history (included in "business"), system (hidden), and bigObject, external and unsupported (never exported).
+- `ContentDocumentLink` is never exported as a plain object. The files pipeline queries it in LinkedEntityId batches.
+- `SafeConnection` reads the `Sforce-Limit-Info: api-usage=N/M` header on every response, so `SafetyFloor` tracks usage without spending calls on `/limits`. The parser must not match `per-app-api-usage`.
+- REST GET URLs are limited to about 16k, so a REST SOQL query must stay under `REST_SOQL_MAX` (12k). Bulk allows 100k. `splitFieldGroups` splits wide objects into groups that each start with Id.
+
 ## Git workflow
 - One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
@@ -51,7 +58,7 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] M1.1 scaffold: monorepo, toolchain, CI matrix (unverified until pushed), stub `exfil diag`
 - [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
 - [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
-- [ ] Discovery, field filter, limits
+- [x] Discovery, field filter, limits (`engine/src/discovery`, `fields`, `limits`)
 - [ ] Planner, REST and Bulk 2.0 query
 - [ ] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption
 - [ ] Runner, journal and resume, manifest
