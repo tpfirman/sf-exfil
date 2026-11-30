@@ -55,6 +55,23 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - The planner uses REST below 50k approximate records, when the count is unknown, or when Bulk is unsupported. It switches to Bulk when the REST URL would be too long. It reports a `PlanProblem` (field `problem`) when an object is too wide for one query.
 - Deferred: the CSV fast path (piping Bulk CSV straight into the zip writer). Today everything is parsed and re-stringified.
 
+## Writers
+- Interface: `open`, then `beginObject(schema, {afterPage, rowsSoFar})` returning a sink with `writePage(batch)`, which returns a page sequence number. Write that number to the journal. Then `commit()` (an atomic swap that replaces the previous table) or `abort()`, then `writeMetaTable`, then `close({manifest, run, filesDir})`. `dispose()` closes without finalising and leaves the state resumable.
+- Resume model: pages are durable once `writePage` returns. On resume, `afterPage` drops staged pages after the last journalled page.
+  - CSV uses page files under `.sf-exfil/csv-parts`.
+  - SQLite and DuckDB use a `_stage_<Object>` table with a `_page` column.
+  - DuckDB also dedupes by Id at commit (QUALIFY row_number), and SQLite's stage has `Id` as primary key.
+- Every writer must pass `writers/contract.test.ts` (`describe.each` over `WRITERS`). Adding a writer means adding a factory to `writers/registry.ts`, and the suite then runs it.
+- Typed mode: SF type, then `logicalType`, then a dialect type. The cast runs in SQL at commit, because staging is all text. SQLite has no date types (ISO text); decimals are NUMERIC (float). DuckDB uses DECIMAL(p,s) and TIMESTAMP (UTC, naive).
+- Encryption:
+  - Zip: `archiver` 7 with `archiver-zip-encrypted` (AES-256, WinZip AE-2). Keep archiver on 7.x, because the plugin depends on it.
+  - SQLite: SQLCipher v4 (`applySqliteKey`).
+  - DuckDB: `ATTACH … (ENCRYPTION_KEY …)`.
+  - For an encrypted DB with files, the files are zipped with AES into `<base>-files.zip` and the plaintext `files/` is removed.
+  - Caveat: CSV parts and downloaded files are plaintext in the output folder *during* a run.
+- DuckDB: each sink has its own connection. DDL (stage create and commit swap) is serialised with a `Mutex` to avoid catalog conflicts.
+- Tests read outputs back with `test/read-output.ts`, using yauzl for zips and 7z for AES zips. The encrypted csv-zip check is skipped if `7z` isn't installed.
+
 ## Git workflow
 - One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
@@ -67,7 +84,7 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
 - [x] Discovery, field filter, limits (`engine/src/discovery`, `fields`, `limits`)
 - [x] Planner, REST and Bulk 2.0 query (`engine/src/planner`, `engine/src/query`)
-- [ ] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption
+- [x] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption (`engine/src/writers`)
 - [ ] Runner, journal and resume, manifest
 - [ ] Files pipeline
 - [ ] CLI commands and profile schema

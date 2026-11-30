@@ -9,3 +9,7 @@ sf-exfil handles access to Salesforce orgs and exports of business data. Please 
 - **The local UI server** binds to `127.0.0.1` only and requires a one-time URL token.
 - **No telemetry.** Nothing is sent anywhere except to your Salesforce org.
 - **Encryption passwords** are never stored.
+
+## Known limitation: plaintext while a run is in progress
+
+With encryption enabled, the *final* outputs are encrypted. While a run is in progress, however, CSV staging parts (CSV output) and downloaded files are written unencrypted under the output folder (`.sf-exfil/` and `files/`). They are removed when the run completes. Use a private output folder on an encrypted disk if this matters to you.
