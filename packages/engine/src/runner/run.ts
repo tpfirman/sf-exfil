@@ -91,7 +91,11 @@ function resumeKey(cfg: RunConfig, objects: string[]) {
   return { ...rest, objects };
 }
 
-async function exactCount(conn: SafeConnection, plan: ObjectPlan, signal?: AbortSignal): Promise<number | null> {
+async function exactCount(
+  conn: SafeConnection,
+  plan: Pick<ObjectPlan, 'object' | 'where' | 'includeDeleted'>,
+  signal?: AbortSignal,
+): Promise<number | null> {
   try {
     const soql = `SELECT COUNT() FROM ${plan.object}${plan.where ? ` WHERE ${plan.where}` : ''}`;
     const ep = plan.includeDeleted ? 'queryAll' : 'query';
@@ -179,12 +183,21 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
       restPageSize: deps.tuning?.restPageSize,
       bulkMaxRecords: deps.tuning?.bulkMaxRecords,
     };
+    // /limits/recordCount omits some objects (e.g. field history, which can be huge). Count those
+    // exactly so the REST-vs-Bulk choice is informed; one API call each.
+    const counted = new Map<string, number>();
+    const uncounted = selected.filter((n) => describes.has(n) && byName.get(n)?.approxCount === undefined && !byName.get(n)?.bulkUnsupported);
+    await runPool(uncounted, 4, async (n) => {
+      const o = byName.get(n) as DiscoveredObject;
+      const c = await exactCount(conn, { object: n, ...(o.requiredFilter ? { where: o.requiredFilter } : {}), includeDeleted: cfg.includeDeleted ?? false }, signal);
+      if (c !== null) counted.set(n, c);
+    });
     const plans: ObjectPlan[] = [];
     for (const n of selected) {
       const d = describes.get(n);
       if (!d) continue;
       const o = byName.get(n) as DiscoveredObject;
-      const p = planObject(o, d, o.approxCount, planOpts);
+      const p = planObject(o, d, o.approxCount ?? counted.get(n), planOpts);
       if (isPlanProblem(p)) notExported.push({ name: n, reason: p.problem });
       else plans.push(p);
     }

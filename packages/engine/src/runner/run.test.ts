@@ -184,6 +184,30 @@ describe('runExport', () => {
     expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'Account').rows).toHaveLength(5);
   });
 
+  it('counts objects missing from recordCount to choose Bulk for large ones', async () => {
+    const o = org();
+    o.add({
+      describe: { name: 'AccountHistory', label: 'Account History', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Field', 'string']) },
+      records: makeRecords('017', 4),
+      approxCount: undefined,
+    });
+    // recordCount does not report history objects; make the exact COUNT() look large.
+    const orig = o.transport.request.bind(o.transport);
+    o.transport.request = async (req) => {
+      if (req.path.includes('recordCount')) {
+        const res = await orig(req);
+        const body = (await res.json()) as { sObjects: Array<{ name: string }> };
+        return new Response(JSON.stringify({ sObjects: body.sObjects.filter((x) => x.name !== 'AccountHistory') }), { status: 200 });
+      }
+      if (req.path.includes(encodeURIComponent('SELECT COUNT() FROM AccountHistory'))) {
+        return new Response(JSON.stringify({ totalSize: 2_000_000, done: true, records: [] }), { status: 200 });
+      }
+      return orig(req);
+    };
+    const r = await runExport(cfg(), deps(o));
+    expect(r.manifest.objects.find((x) => x.name === 'AccountHistory')).toMatchObject({ api: 'bulk', exported: 4 });
+  });
+
   it('falls back to REST when Bulk does not support an object', async () => {
     const o = org();
     const contact = o.objects.get('Contact');
