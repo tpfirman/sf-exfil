@@ -281,7 +281,8 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
             filesDir,
             exportedObjects,
             signal,
-            emit,
+            // Route warnings through `warn` so they are recorded in the manifest.
+            emit: (e) => (e.type === 'warning' ? warn(e.message) : emit(e)),
             shouldPause: () => floor.breached || signal?.aborted === true,
           });
           if (floor.breached) stopReason = 'API safety floor reached during file downloads.';

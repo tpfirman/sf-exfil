@@ -84,6 +84,21 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - The manifest (`manifest/manifest.ts`) records expected (exact `COUNT()`), exported, delta, API and reason, SOQL, skipped fields, `notExported`, warnings, budget and `apiCallsUsed`. Unencrypted runs also write `<base>.manifest.json`.
 - Tests: `test/fake-org.ts` is an in-memory org (describes, counts, keyset SOQL, Bulk jobs, and the `Sforce-Limit-Info` header). `runner/run.test.ts` covers resume, expiry, safety floor, failure isolation and the fallback.
 
+## Files pipeline (engine/src/files/pipeline.ts)
+- `createFilesStage()` is passed to `runExport` as `deps.files`, and runs when `cfg.files.enabled` is set.
+- Listing:
+  - ContentVersion uses `IsLatest = true` by default, plus size and type filters on `FileType`.
+  - Attachment filters on `BodyLength` and the file extension.
+  - Both use keyset paging.
+- Storage:
+  - `files/<ContentDocumentId>/<VersionId>_<safe name>`
+  - Attachments go to `files/Attachment/<ParentId>/<Id>_<safe name>`
+  - ContentNote (`SNOTE`) is saved as `.html`.
+- Downloads stream to `.part` and are renamed on success, with SHA-256 and MD5 computed. The MD5 is compared with `ContentVersion.Checksum`.
+- Per-file state lives in the journal, so a resume skips finished files. A 4xx error fails that file only; auth, limit and network errors pause the run.
+- Metadata tables: `_files` (with `local_path`, `sha256`, `checksum_ok`) and `_file_links` (ContentDocumentLink queried as `ContentDocumentId IN (…)` in batches of 200).
+- It warns if the user lacks "Query All Files". Stage warnings must go through the context `emit`, which routes them to the manifest.
+
 ## Git workflow
 - One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
@@ -98,7 +113,7 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] Planner, REST and Bulk 2.0 query (`engine/src/planner`, `engine/src/query`)
 - [x] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption (`engine/src/writers`)
 - [x] Runner, journal and resume, manifest (`engine/src/runner`, `engine/src/manifest`)
-- [ ] Files pipeline
+- [x] Files pipeline (`engine/src/files`)
 - [ ] CLI commands and profile schema
 - [ ] Integration tests (needs the org)
 

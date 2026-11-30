@@ -78,7 +78,7 @@ export interface Writer {
   dispose(): Promise<void>;
 }
 
-export type MetaTable = '_relationships' | '_files' | '_fields';
+export type MetaTable = '_relationships' | '_files' | '_file_links' | '_fields';
 
 export type JsonSchema = Record<string, unknown>;
 
