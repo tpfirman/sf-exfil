@@ -1,0 +1,19 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+# local export outputs / journals — never commit org data
+.sf-exfil/
+sf-exfil-out/
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite-journal
+*.db
+!packages/engine/test/fixtures/**
+oclif.manifest.json
+.claude/settings.local.json
+.claude/scheduled_tasks*
