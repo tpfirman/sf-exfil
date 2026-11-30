@@ -72,6 +72,18 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - DuckDB: each sink has its own connection. DDL (stage create and commit swap) is serialised with a `Mutex` to avoid catalog conflicts.
 - Tests read outputs back with `test/read-output.ts`, using yauzl for zips and 7z for AES zips. The encrypted csv-zip check is skipped if `7z` isn't installed.
 
+## Runner (engine/src/runner/run.ts)
+- `runExport(cfg, deps)` runs these phases: preflight (permissions, `/limits`), discovery (classify and approximate counts), selection (preset, plus `objects`, minus `exclude`), describes (cached in `~/.sf-exfil/cache`), planning and budget, journal and writer, an object pool (N=4), files, then finalise.
+- Journal `<outDir>/.sf-exfil/run.db`: a re-run resumes when the config hash (excluding concurrency) and org match and the last run was `running` or `paused`. A completed run deletes `.sf-exfil/`.
+- Error policy:
+  - Per-object errors fail that object only, and the run becomes `partial`.
+  - Auth, daily-limit, write-blocked and retry-exhausted network errors, the safety floor and cancel all set the run to `paused`. The writer is disposed (not closed), so the output stays resumable.
+  - An expired Bulk job (404, or older than 6.5 days) restarts the object.
+  - Bulk "not supported" falls back to REST.
+- Never `break` out of a source loop on the final page. Let the generator finish so it deletes its Bulk job.
+- The manifest (`manifest/manifest.ts`) records expected (exact `COUNT()`), exported, delta, API and reason, SOQL, skipped fields, `notExported`, warnings, budget and `apiCallsUsed`. Unencrypted runs also write `<base>.manifest.json`.
+- Tests: `test/fake-org.ts` is an in-memory org (describes, counts, keyset SOQL, Bulk jobs, and the `Sforce-Limit-Info` header). `runner/run.test.ts` covers resume, expiry, safety floor, failure isolation and the fallback.
+
 ## Git workflow
 - One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
@@ -85,7 +97,7 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] Discovery, field filter, limits (`engine/src/discovery`, `fields`, `limits`)
 - [x] Planner, REST and Bulk 2.0 query (`engine/src/planner`, `engine/src/query`)
 - [x] Writers (csv-zip, sqlite, duckdb), TypeMapper, encryption (`engine/src/writers`)
-- [ ] Runner, journal and resume, manifest
+- [x] Runner, journal and resume, manifest (`engine/src/runner`, `engine/src/manifest`)
 - [ ] Files pipeline
 - [ ] CLI commands and profile schema
 - [ ] Integration tests (needs the org)

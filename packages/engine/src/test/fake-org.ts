@@ -1,0 +1,164 @@
+import type { FieldDescribe, GlobalSObject, SObjectDescribe } from '../discovery/types.js';
+import type { HttpRequest } from '../safe/types.js';
+import { FakeTransport, json } from './fake-transport.js';
+
+export type FakeRecord = Record<string, string | number | boolean | null>;
+
+export type FakeObject = {
+  describe: SObjectDescribe;
+  records: FakeRecord[];
+  /** Count reported by /limits/recordCount (drives REST vs Bulk). Defaults to records.length. */
+  approxCount?: number;
+  global?: Partial<GlobalSObject>;
+  /** Make Bulk job creation fail as unsupported. */
+  bulkUnsupported?: boolean;
+  /** Make every SELECT on this object fail with this error. */
+  queryError?: { status: number; errorCode: string; message: string };
+};
+
+type Job = { id: string; object: string; fields: string[]; state: string; polls: number; createdRecords: FakeRecord[]; deleted: boolean };
+
+const V = String.raw`/services/data/v62\.0`;
+
+/** In-memory Salesforce org that understands the SOQL sf-exfil generates. */
+export class FakeOrg {
+  public readonly transport = new FakeTransport();
+  public readonly objects = new Map<string, FakeObject>();
+  public api = { used: 0, max: 100_000 };
+  /** Extra API usage added per request (simulate other integrations). */
+  public usagePerCall = 1;
+  public readonly jobs = new Map<string, Job>();
+  public perms = { PermissionsViewAllData: true, PermissionsApiEnabled: true };
+  #jobSeq = 0;
+
+  public constructor() {
+    const t = this.transport;
+    const r = (re: string) => new RegExp(`^${V}${re}$`);
+    t.on('GET', r('/sobjects'), () => this.#ok({ sobjects: [...this.objects.values()].map((o) => this.#global(o)) }));
+    t.on('POST', r('/composite/batch'), (req) => this.#composite(req));
+    t.on('GET', r(String.raw`/limits/recordCount\?sObjects=(.*)`), (_q, m) =>
+      this.#ok({
+        sObjects: decodeURIComponent(m[1] ?? '')
+          .split(',')
+          .map((n) => this.objects.get(n))
+          .filter((o): o is FakeObject => !!o)
+          .map((o) => ({ name: o.describe.name, count: o.approxCount ?? o.records.length })),
+      }),
+    );
+    t.on('GET', r('/limits'), () => this.#ok({ DailyApiRequests: { Max: this.api.max, Remaining: this.api.max - this.api.used } }));
+    t.on('GET', r(String.raw`/(query|queryAll)\?q=(.*)`), (_q, m) => this.#query(decodeURIComponent(m[2] ?? '')));
+    t.on('POST', r('/jobs/query'), (req) => this.#createJob(req));
+    t.on('GET', r(String.raw`/jobs/query/(\w+)`), (_q, m) => this.#getJob(m[1] ?? ''));
+    t.on('GET', r(String.raw`/jobs/query/(\w+)/results\?(.*)`), (_q, m) => this.#results(m[1] ?? '', new URLSearchParams(m[2])));
+    t.on('DELETE', r(String.raw`/jobs/query/(\w+)`), (_q, m) => {
+      const j = this.jobs.get(m[1] ?? '');
+      if (j) j.deleted = true;
+      return this.#tick(new Response(null, { status: 204 }));
+    });
+  }
+
+  public add(o: FakeObject): this {
+    this.objects.set(o.describe.name, o);
+    return this;
+  }
+
+  public jobCreates(): number {
+    return this.transport.requests.filter((q) => q.method === 'POST' && q.path.endsWith('/jobs/query')).length;
+  }
+
+  #tick(res: Response): Response {
+    this.api.used += this.usagePerCall;
+    res.headers.set('Sforce-Limit-Info', `api-usage=${this.api.used}/${this.api.max}`);
+    return res;
+  }
+
+  #ok(body: unknown, status = 200): Response {
+    return this.#tick(json(body, status));
+  }
+
+  #global(o: FakeObject): GlobalSObject {
+    const name = o.describe.name;
+    return { name, label: name, custom: name.includes('__'), queryable: true, deprecatedAndHidden: false, ...o.global };
+  }
+
+  #composite(req: HttpRequest): Response {
+    const { batchRequests } = JSON.parse(req.body ?? '{}') as { batchRequests: Array<{ url: string }> };
+    return this.#ok({
+      hasErrors: false,
+      results: batchRequests.map((b) => {
+        const name = /sobjects\/([^/]+)\/describe/.exec(b.url)?.[1] ?? '';
+        const o = this.objects.get(decodeURIComponent(name));
+        return o ? { statusCode: 200, result: o.describe } : { statusCode: 404, result: [{ message: 'not found' }] };
+      }),
+    });
+  }
+
+  #select(soql: string): { object: FakeObject; fields: string[]; rows: FakeRecord[]; limit?: number } | Response {
+    const m = /^SELECT (.+?) FROM (\w+)(?: WHERE (.+?))?(?: ORDER BY Id)?(?: LIMIT (\d+))?$/.exec(soql);
+    if (!m) return this.#ok([{ errorCode: 'MALFORMED_QUERY', message: `fake cannot parse: ${soql}` }], 400);
+    const object = this.objects.get(m[2] ?? '');
+    if (!object) return this.#ok([{ errorCode: 'INVALID_TYPE', message: `sObject type '${m[2]}' is not supported.` }], 400);
+    if (object.queryError) return this.#ok([object.queryError], object.queryError.status);
+    const after = /Id > '([^']+)'/.exec(m[3] ?? '')?.[1];
+    const sorted = [...object.records].sort((a, b) => String(a['Id']).localeCompare(String(b['Id'])));
+    const rows = sorted.filter((r) => !after || String(r['Id']) > after);
+    return { object, fields: (m[1] ?? '').split(', '), rows, ...(m[4] ? { limit: Number(m[4]) } : {}) };
+  }
+
+  #query(soql: string): Response {
+    if (soql.startsWith('SELECT PermissionsViewAllData')) return this.#ok({ totalSize: 1, done: true, records: [{ attributes: {}, ...this.perms }] });
+    const count = /^SELECT COUNT\(\) FROM (\w+)/.exec(soql);
+    if (count) {
+      const o = this.objects.get(count[1] ?? '');
+      return o ? this.#ok({ totalSize: o.records.length, done: true, records: [] }) : this.#ok([{ errorCode: 'INVALID_TYPE', message: 'nope' }], 400);
+    }
+    const sel = this.#select(soql);
+    if (sel instanceof Response) return sel;
+    const rows = sel.rows.slice(0, sel.limit ?? sel.rows.length);
+    return this.#ok({
+      totalSize: rows.length,
+      done: true,
+      records: rows.map((r) => ({ attributes: { type: sel.object.describe.name }, ...Object.fromEntries(sel.fields.map((f) => [f, r[f] ?? null])) })),
+    });
+  }
+
+  #createJob(req: HttpRequest): Response {
+    const body = JSON.parse(req.body ?? '{}') as { query: string };
+    const sel = this.#select(body.query);
+    if (sel instanceof Response) return sel;
+    if (sel.object.bulkUnsupported) {
+      return this.#ok([{ errorCode: 'INVALIDENTITY', message: `Entity '${sel.object.describe.name}' is not supported by the Bulk API.` }], 400);
+    }
+    const id = `750${String(++this.#jobSeq).padStart(15, '0')}`;
+    this.jobs.set(id, { id, object: sel.object.describe.name, fields: sel.fields, state: 'UploadComplete', polls: 0, createdRecords: sel.rows, deleted: false });
+    return this.#ok({ id, operation: 'query', object: sel.object.describe.name, state: 'UploadComplete' });
+  }
+
+  #getJob(id: string): Response {
+    const j = this.jobs.get(id);
+    if (!j || j.deleted) return this.#ok([{ errorCode: 'NOT_FOUND', message: 'job not found' }], 404);
+    j.polls++;
+    j.state = j.polls >= 2 ? 'JobComplete' : 'InProgress';
+    return this.#ok({ id, operation: 'query', object: j.object, state: j.state });
+  }
+
+  #results(id: string, params: URLSearchParams): Response {
+    const j = this.jobs.get(id);
+    if (!j || j.deleted) return this.#ok([{ errorCode: 'NOT_FOUND', message: 'job not found' }], 404);
+    const max = Number(params.get('maxRecords') ?? '1000');
+    const from = Number(params.get('locator') ?? '0');
+    const chunk = j.createdRecords.slice(from, from + max);
+    const next = from + max < j.createdRecords.length ? String(from + max) : 'null';
+    const esc = (v: unknown) => (v === null || v === undefined ? '' : `"${String(v).replace(/"/g, '""')}"`);
+    const csv = [j.fields.map(esc).join(','), ...chunk.map((r) => j.fields.map((f) => esc(r[f])).join(','))].join('\n') + '\n';
+    return this.#tick(new Response(csv, { status: 200, headers: { 'Content-Type': 'text/csv', 'Sforce-Locator': next } }));
+  }
+}
+
+export function fields(...defs: Array<[string, string]>): FieldDescribe[] {
+  return defs.map(([name, type]) => ({ name, label: name, type, nillable: true, calculated: false, compoundFieldName: null }));
+}
+
+export function makeRecords(prefix: string, n: number, extra: (i: number) => FakeRecord = () => ({})): FakeRecord[] {
+  return Array.from({ length: n }, (_, i) => ({ Id: `${prefix}${String(i + 1).padStart(15 - prefix.length + 3, '0')}`, ...extra(i) }));
+}
