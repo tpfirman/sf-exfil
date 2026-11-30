@@ -1,0 +1,141 @@
+import type { ClassifiedObject, FieldDescribe, SObjectDescribe } from '../discovery/types.js';
+import { BULK_SOQL_MAX, REST_SOQL_MAX, selectFields, type SkippedField, soqlLength } from '../fields/filter.js';
+import { buildSoql } from '../query/soql.js';
+
+export type QueryApi = 'rest' | 'bulk';
+
+export type PlanOptions = {
+  /** Objects estimated below this many records use REST (default 50,000). */
+  bulkThreshold?: number;
+  includeDeleted?: boolean;
+  includeFormula?: boolean;
+  restPageSize?: number;
+  bulkMaxRecords?: number;
+};
+
+export type ObjectPlan = {
+  object: string;
+  api: QueryApi;
+  /** Why this API was chosen (shown in the review screen and manifest). */
+  reason: string;
+  includeDeleted: boolean;
+  fields: FieldDescribe[];
+  skipped: SkippedField[];
+  where?: string;
+  /** Full SOQL (for Bulk) / base SOQL without keyset predicate (for REST). Recorded in the manifest. */
+  soql: string;
+  estimatedRecords?: number;
+};
+
+export type PlanProblem = { object: string; problem: string };
+
+export const DEFAULTS = {
+  bulkThreshold: 50_000,
+  restPageSize: 2000,
+  bulkMaxRecords: 25_000,
+} as const;
+
+/** Decide how to export one object. Returns a problem instead when the object cannot be exported. */
+export function planObject(
+  obj: ClassifiedObject,
+  describe: SObjectDescribe,
+  approxCount: number | undefined,
+  opts: PlanOptions = {},
+): ObjectPlan | PlanProblem {
+  const threshold = opts.bulkThreshold ?? DEFAULTS.bulkThreshold;
+  const includeDeleted = opts.includeDeleted ?? false;
+  const { fields, skipped } = selectFields(describe, { includeFormula: opts.includeFormula });
+  if (fields[0]?.name !== 'Id') return { object: obj.name, problem: 'Object has no visible Id field' };
+
+  const names = fields.map((f) => f.name);
+  const where = obj.requiredFilter;
+  const whereLen = where ? where.length + 7 : 0;
+  // REST adds ` AND Id > '…' ORDER BY Id LIMIT n` and URL-encodes the whole query.
+  const restLen = soqlLength(obj.name, names, whereLen + 80, true);
+  const bulkLen = soqlLength(obj.name, names, whereLen);
+
+  const restFits = restLen <= REST_SOQL_MAX;
+  const bulkFits = bulkLen <= BULK_SOQL_MAX;
+
+  let api: QueryApi;
+  let reason: string;
+  if (obj.bulkUnsupported) {
+    api = 'rest';
+    reason = 'Bulk API does not support this object';
+  } else if (approxCount === undefined) {
+    api = 'rest';
+    reason = 'No record count available (usually small)';
+  } else if (approxCount < threshold) {
+    api = 'rest';
+    reason = `About ${approxCount.toLocaleString('en-US')} records (< ${threshold.toLocaleString('en-US')})`;
+  } else {
+    api = 'bulk';
+    reason = `About ${approxCount.toLocaleString('en-US')} records`;
+  }
+  if (api === 'rest' && !restFits && !obj.bulkUnsupported && bulkFits) {
+    api = 'bulk';
+    reason = `Too many fields for a REST query URL (${names.length} fields)`;
+  }
+  if ((api === 'rest' && !restFits) || (api === 'bulk' && !bulkFits)) {
+    return {
+      object: obj.name,
+      problem: `Too many fields for one SOQL query (${names.length} fields). Wide-object splitting is planned.`,
+    };
+  }
+
+  return {
+    object: obj.name,
+    api,
+    reason,
+    includeDeleted,
+    fields,
+    skipped,
+    ...(where ? { where } : {}),
+    soql: buildSoql(obj.name, names, where ? { where } : {}),
+    ...(approxCount !== undefined ? { estimatedRecords: approxCount } : {}),
+  };
+}
+
+export function isPlanProblem(p: ObjectPlan | PlanProblem): p is PlanProblem {
+  return 'problem' in p;
+}
+
+export type BudgetEstimate = {
+  apiCalls: number;
+  bulkJobs: number;
+  /** Percentage of today's remaining API calls this run is expected to use, when known. */
+  pctOfRemaining?: number;
+  breakdown: { describes: number; rest: number; bulk: number; files: number };
+};
+
+/**
+ * Conservative estimate of API calls. Bulk: create + ~6 polls + result pages + delete.
+ * Files: one call per binary plus link queries.
+ */
+export function estimateBudget(
+  plans: ObjectPlan[],
+  extra: { describeObjects?: number; files?: number; linkQueries?: number; remainingApiCalls?: number },
+  opts: PlanOptions = {},
+): BudgetEstimate {
+  const restPage = opts.restPageSize ?? DEFAULTS.restPageSize;
+  const bulkPage = opts.bulkMaxRecords ?? DEFAULTS.bulkMaxRecords;
+  const describes = Math.ceil((extra.describeObjects ?? plans.length) / 25) + 2;
+  let rest = 0;
+  let bulk = 0;
+  let bulkJobs = 0;
+  for (const p of plans) {
+    const n = p.estimatedRecords ?? 0;
+    if (p.api === 'rest') rest += Math.max(1, Math.ceil((n + 1) / restPage));
+    else {
+      bulkJobs++;
+      bulk += 8 + Math.max(1, Math.ceil(n / bulkPage));
+    }
+  }
+  const files = (extra.files ?? 0) + (extra.linkQueries ?? 0);
+  const apiCalls = describes + rest + bulk + files;
+  const out: BudgetEstimate = { apiCalls, bulkJobs, breakdown: { describes, rest, bulk, files } };
+  if (extra.remainingApiCalls !== undefined && extra.remainingApiCalls > 0) {
+    out.pctOfRemaining = (apiCalls / extra.remainingApiCalls) * 100;
+  }
+  return out;
+}
