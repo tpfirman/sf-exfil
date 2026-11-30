@@ -1,0 +1,218 @@
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { OrgInfo } from '../auth/org.js';
+import { SafeConnection } from '../safe/safe-connection.js';
+import { FakeOrg, fields, makeRecords } from '../test/fake-org.js';
+import { NO_WAIT } from '../test/fake-transport.js';
+import { readDuckTable, readSqliteTable, readZip } from '../test/read-output.js';
+import type { RunConfig } from './config.js';
+import { type RunEvent, runExport } from './run.js';
+
+const ORG: OrgInfo = {
+  orgId: '00D000000000000AAA',
+  username: 'user@example.com',
+  instanceUrl: 'https://example.my.salesforce.com',
+  apiVersion: '62.0',
+  isSandbox: false,
+};
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'sfx-run-'));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+function org(): FakeOrg {
+  const o = new FakeOrg();
+  o.add({
+    describe: { name: 'Account', label: 'Account', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Name', 'string'], ['Employees', 'int'], ['OwnerId', 'reference']).map((f) => (f.name === 'OwnerId' ? { ...f, referenceTo: ['User'], relationshipName: 'Owner' } : f)) },
+    records: makeRecords('001', 5, (i) => ({ Name: `Acme ${i}`, Employees: i * 10, OwnerId: '005000000000000001' })),
+  });
+  o.add({
+    describe: { name: 'Contact', label: 'Contact', custom: false, queryable: true, fields: fields(['Id', 'id'], ['LastName', 'string'], ['Active__c', 'boolean']) },
+    records: makeRecords('003', 7, (i) => ({ LastName: `Smith "${i}"`, Active__c: i % 2 === 0 })),
+    approxCount: 1_000_000, // forces Bulk
+  });
+  o.add({
+    describe: { name: 'Invoice__c', label: 'Invoice', custom: true, queryable: true, fields: fields(['Id', 'id'], ['Amount__c', 'currency']) },
+    records: makeRecords('a01', 3, (i) => ({ Amount__c: 100 + i })),
+  });
+  return o;
+}
+
+function cfg(over: Partial<RunConfig> = {}): RunConfig {
+  return { preset: 'business', writer: 'sqlite', outDir: path.join(dir, 'out'), baseName: 'export', ...over };
+}
+
+function deps(o: FakeOrg, extra: Partial<Parameters<typeof runExport>[1]> = {}) {
+  const conn = new SafeConnection(o.transport, { apiVersion: '62.0', retry: NO_WAIT });
+  return {
+    conn,
+    org: ORG,
+    toolVersion: '0.0.0-test',
+    cacheDir: path.join(dir, 'cache'),
+    tuning: { restPageSize: 2, bulkMaxRecords: 3, sleep: async () => {} },
+    ...extra,
+  };
+}
+
+describe('runExport', () => {
+  it('exports every object (REST and Bulk) to SQLite with a matching manifest', async () => {
+    const o = org();
+    const events: RunEvent[] = [];
+    const r = await runExport(cfg(), deps(o, { onEvent: (e) => events.push(e) }));
+    expect(r.status).toBe('complete');
+    const out = path.join(dir, 'out', 'export.sqlite');
+    expect(readSqliteTable(out, 'Account').rows).toHaveLength(5);
+    expect(readSqliteTable(out, 'Contact').rows.map((x) => x['LastName'])).toContain('Smith "3"');
+    expect(readSqliteTable(out, 'Invoice__c').rows).toHaveLength(3);
+    expect(readSqliteTable(out, '_relationships').rows[0]).toMatchObject({ child_object: 'Account', field: 'OwnerId', parent_object: 'User' });
+    expect(readSqliteTable(out, '_runs').rows).toHaveLength(1);
+
+    const byName = Object.fromEntries(r.manifest.objects.map((x) => [x.name, x]));
+    expect(byName['Contact']).toMatchObject({ api: 'bulk', expected: 7, exported: 7, delta: 0, status: 'done' });
+    expect(byName['Account']).toMatchObject({ api: 'rest', expected: 5, exported: 5, status: 'done' });
+    expect(r.manifest.apiCallsUsed).toBeGreaterThan(0);
+    expect(o.jobs.size).toBe(1);
+    expect([...o.jobs.values()][0]?.deleted).toBe(true);
+    // The journal/staging is removed after a completed run; a plaintext manifest is written next to the output.
+    await expect(stat(path.join(dir, 'out', '.sf-exfil'))).rejects.toThrow();
+    expect(r.outputs).toContain(path.join(dir, 'out', 'export.manifest.json'));
+    expect(events.some((e) => e.type === 'plan')).toBe(true);
+  });
+
+  it('exports to csv-zip and DuckDB', async () => {
+    const r1 = await runExport(cfg({ writer: 'csv-zip' }), deps(org()));
+    const zip = await readZip(path.join(dir, 'out', 'export.zip'));
+    expect([...zip.keys()].sort()).toEqual(['Account.csv', 'Contact.csv', 'Invoice__c.csv', '_fields.csv', '_relationships.csv', 'manifest.json']);
+    expect(zip.get('Contact.csv')?.toString().split('\n')[0]).toBe('Id,LastName,Active__c');
+    expect(r1.status).toBe('complete');
+
+    const r2 = await runExport(cfg({ writer: 'duckdb', outDir: path.join(dir, 'duck') }), deps(org()));
+    expect(r2.status).toBe('complete');
+    const t = await readDuckTable(path.join(dir, 'duck', 'export.duckdb'), 'Contact');
+    expect(t.rows).toHaveLength(7);
+    expect(t.columns.find((c) => c.name === 'Active__c')?.type).toBe('BOOLEAN');
+  });
+
+  it('resumes an interrupted run without duplicates or a second Bulk job', async () => {
+    const o = org();
+    const ac = new AbortController();
+    const first = await runExport(
+      cfg({ concurrency: { objects: 1 } }),
+      deps(o, {
+        signal: ac.signal,
+        onEvent: (e) => {
+          if (e.type === 'progress' && e.object === 'Contact' && e.rows >= 3) ac.abort();
+        },
+      }),
+    );
+    expect(first.status).toBe('paused');
+    expect(first.stopReason).toBe('Cancelled');
+    expect(o.jobCreates()).toBe(1);
+
+    const second = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
+    expect(second.status).toBe('complete');
+    expect(second.manifest.run.resumed).toBe(true);
+    expect(o.jobCreates()).toBe(1);
+    const rows = readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'Contact').rows;
+    expect(rows).toHaveLength(7);
+    expect(new Set(rows.map((x) => x['Id'])).size).toBe(7);
+    // Account finished before the interruption and must not have been re-queried after resume.
+    const accountQueriesAfter = o.transport.requests.slice(-60).filter((q) => q.path.includes('FROM+Account+ORDER'));
+    expect(accountQueriesAfter.length).toBeLessThanOrEqual(3);
+  });
+
+  it('restarts an object whose Bulk job expired between runs', async () => {
+    const o = org();
+    const ac = new AbortController();
+    await runExport(
+      cfg({ concurrency: { objects: 1 } }),
+      deps(o, { signal: ac.signal, onEvent: (e) => e.type === 'progress' && e.object === 'Contact' && ac.abort() }),
+    );
+    for (const j of o.jobs.values()) j.deleted = true; // results expired
+    const r = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
+    expect(r.status).toBe('complete');
+    expect(o.jobCreates()).toBe(2);
+    expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'Contact').rows).toHaveLength(7);
+  });
+
+  it('pauses below the API safety floor and resumes later', async () => {
+    const o = org();
+    o.api = { used: 70_000, max: 100_000 };
+    o.usagePerCall = 2_000; // other integrations are busy
+    const first = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
+    expect(first.status).toBe('paused');
+    expect(first.stopReason).toMatch(/safety floor/);
+    expect(first.outputs).toEqual([]);
+
+    o.api = { used: 0, max: 100_000 }; // a new day
+    o.usagePerCall = 1;
+    const second = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
+    expect(second.status).toBe('complete');
+    expect(second.manifest.run.resumed).toBe(true);
+    for (const t of ['Account', 'Contact', 'Invoice__c']) {
+      expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), t).rows.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('does not start at all when already below the floor', async () => {
+    const o = org();
+    o.api = { used: 95_000, max: 100_000 };
+    const r = await runExport(cfg(), deps(o));
+    expect(r.status).toBe('paused');
+    expect(o.transport.requests.some((q) => q.path.includes('/jobs/query'))).toBe(false);
+  });
+
+  it('isolates per-object failures and reports them', async () => {
+    const o = org();
+    o.add({
+      describe: { name: 'Broken__c', label: 'Broken', custom: true, queryable: true, fields: fields(['Id', 'id']) },
+      records: makeRecords('a02', 2),
+      queryError: { status: 400, errorCode: 'INVALID_FIELD', message: 'No such column' },
+    });
+    const r = await runExport(cfg({ objects: ['Ghost__c'] }), deps(o));
+    expect(r.status).toBe('partial');
+    const broken = r.manifest.objects.find((x) => x.name === 'Broken__c');
+    expect(broken).toMatchObject({ status: 'failed' });
+    expect(broken?.error).toMatch(/No such column/);
+    expect(r.manifest.notExported).toContainEqual({ name: 'Ghost__c', reason: 'Not found in the org, or not visible to this user' });
+    expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'Account').rows).toHaveLength(5);
+  });
+
+  it('falls back to REST when Bulk does not support an object', async () => {
+    const o = org();
+    const contact = o.objects.get('Contact');
+    if (contact) contact.bulkUnsupported = true;
+    const r = await runExport(cfg(), deps(o));
+    expect(r.status).toBe('complete');
+    expect(r.manifest.objects.find((x) => x.name === 'Contact')).toMatchObject({ api: 'rest', exported: 7 });
+  });
+
+  it('warns when the user lacks View All Data', async () => {
+    const o = org();
+    o.perms.PermissionsViewAllData = false;
+    const r = await runExport(cfg(), deps(o));
+    expect(r.manifest.warnings.join(' ')).toMatch(/View All Data/);
+    expect(r.manifest.permissions).toEqual({ viewAllData: false, apiEnabled: true });
+  });
+
+  it('encrypts outputs and does not write a plaintext manifest', async () => {
+    const r = await runExport(cfg({ encrypt: true }), deps(org(), { password: 'hunter22' }));
+    expect(r.outputs).toEqual([path.join(dir, 'out', 'export.sqlite')]);
+    expect(await readdir(path.join(dir, 'out'))).not.toContain('export.manifest.json');
+    expect(readSqliteTable(r.outputs[0] as string, 'Account', 'hunter22').rows).toHaveLength(5);
+    await expect(runExport(cfg({ encrypt: true }), deps(org()))).rejects.toThrow(/password/);
+  });
+
+  it('never sends a request outside the read-only allowlist', async () => {
+    const o = org();
+    await runExport(cfg({ writer: 'csv-zip' }), deps(o));
+    const methods = new Set(o.transport.requests.map((q) => `${q.method} ${q.path.replace(/\?.*$/, '').replace(/\/v62\.0\/.*?(jobs\/query|composite\/batch|query|sobjects|limits).*/, '/$1')}`));
+    for (const m of methods) expect(m).toMatch(/^(GET|POST \/services\/data\/jobs\/query|POST \/services\/data\/composite\/batch|DELETE \/services\/data\/jobs\/query)/);
+  });
+});

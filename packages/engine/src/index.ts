@@ -22,3 +22,7 @@ export * from './planner/plan.js';
 export * from './writers/types.js';
 export { WRITERS, getWriter } from './writers/registry.js';
 export { logicalType, type LogicalType } from './writers/type-mapper.js';
+export * from './runner/config.js';
+export { runExport, type RunEvent, type RunDeps, type RunResult, type RunPhase, type FilesStage, type FilesStageContext } from './runner/run.js';
+export { Journal, hashConfig, type RunStatus } from './runner/journal.js';
+export * from './manifest/manifest.js';

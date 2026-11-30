@@ -1,0 +1,51 @@
+import type { PermissionCheck } from '../discovery/preflight.js';
+import type { SkippedField } from '../fields/filter.js';
+import type { BudgetEstimate } from '../planner/plan.js';
+import type { RunConfig } from '../runner/config.js';
+
+export type ObjectManifest = {
+  name: string;
+  status: 'done' | 'failed' | 'paused' | 'pending';
+  api?: 'rest' | 'bulk';
+  apiReason?: string;
+  soql?: string;
+  /** Exact COUNT() at the start of the object's export (null if it could not be counted). */
+  expected?: number | null;
+  exported: number;
+  /** exported − expected */
+  delta?: number;
+  fieldsExported?: number;
+  fieldsSkipped?: SkippedField[];
+  error?: string;
+};
+
+export type FilesManifest = {
+  count: number;
+  downloaded: number;
+  failed: number;
+  skipped: number;
+  totalBytes: number;
+  checksumMatches: number;
+  checksumMismatches: number;
+  failures: Array<{ id: string; error: string }>;
+};
+
+export type Manifest = {
+  tool: { name: string; version: string };
+  org: { orgId: string; instanceUrl: string; username: string; apiVersion: string; isSandbox: boolean };
+  run: { runId: string; startedAt: string; finishedAt: string; status: string; resumed: boolean };
+  options: Omit<RunConfig, 'outDir'>;
+  writer: string;
+  outputs: string[];
+  permissions?: Omit<PermissionCheck, 'warnings'>;
+  warnings: string[];
+  budget?: BudgetEstimate;
+  apiCallsUsed: number;
+  objects: ObjectManifest[];
+  notExported: Array<{ name: string; reason: string }>;
+  files?: FilesManifest;
+  notes: string[];
+};
+
+export const LIVE_ORG_NOTE =
+  'The org was live during the export, so small differences between expected and exported counts are normal (records created or deleted while the export ran).';
