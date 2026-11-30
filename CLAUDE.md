@@ -23,7 +23,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - `packages/engine` (`@sf-exfil/engine`): pure TS library with no UI or oclif dependencies. All export logic lives here.
 - `packages/plugin` (`sf-exfil`, the npm package that gets published): oclif commands under the `exfil` topic. Commands are kept thin; they call into the engine.
 - `packages/ui`: placeholder for M2.
-- **Cross-package imports use the `source` export condition.** `tsconfig.base.json` sets `customConditions: ["source"]` and vitest resolves `source`, so typecheck and tests read the engine's `src/` directly without building it. `tsconfig.build.json` clears the condition, so builds use `dist/`. Every package `exports` entry must list `types`, `source` and `default`.
+- **Cross-package imports use the `source` export condition.** `tsconfig.base.json` sets `customConditions: ["source"]` and vitest resolves `source`, so typecheck and tests read the engine's `src/` directly without building it. `tsconfig.build.json` clears the condition, so builds use `dist/`. Every package `exports` entry must list `source` **first**, then `types` and `default`. Conditions are matched in order, so `types` first would make the typecheck read stale `dist`.
 - ESM everywhere (`"type": "module"`, NodeNext). Relative imports need a `.js` suffix.
 
 ## Hard invariants (do not break)
@@ -41,7 +41,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 ## Status
 Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] M1.1 scaffold: monorepo, toolchain, CI matrix (unverified until pushed), stub `exfil diag`
-- [ ] Phase 0 spikes. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
+- [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
 - [ ] SafeConnection, transport, retry
 - [ ] Discovery, field filter, limits
 - [ ] Planner, REST and Bulk 2.0 query
@@ -50,6 +50,13 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [ ] Files pipeline
 - [ ] CLI commands and profile schema
 - [ ] Integration tests (needs the org)
+
+## Key facts learned (details in docs/spikes.md)
+- Native deps are ABI-independent (N-API prebuilds). Keep `onlyBuiltDependencies: []` in `pnpm-workspace.yaml`, because listing better-sqlite3 forces a failing node-gyp build.
+- SQLite encryption uses `PRAGMA cipher='sqlcipher'; PRAGMA legacy=4; PRAGMA key=...`. DuckDB uses `ATTACH ... (ENCRYPTION_KEY ...)`.
+- Bulk 2.0 results are kept for 7 days. On resume, re-run a job that is older than about 6.5 days or returns 404.
+- **Third-party plugin signing is impossible.** plugin-trust only accepts keys hosted on developer.salesforce.com or cli-assets.heroku.com. Release unsigned with npm provenance and document `sf plugins trust allowlist add --name sf-exfil`.
+- The plugin is linked into the local sf CLI (`sf plugins link packages/plugin`). Run `pnpm build` first, because the linked ESM plugin runs from `dist/`.
 
 ## Open questions / notes
 - Publishing: the plugin depends on `@sf-exfil/engine` (a private workspace package). Before publishing, either bundle the engine into the plugin or publish it under a scope. Decide before the first release.

@@ -1,6 +1,6 @@
 import os from 'node:os';
 import { SfCommand } from '@salesforce/sf-plugins-core';
-import { ENGINE_NAME } from '@sf-exfil/engine';
+import { ENGINE_NAME, nativeModuleInfo, type NativeModuleInfo } from '@sf-exfil/engine';
 
 export type DiagResult = {
   tool: string;
@@ -8,6 +8,7 @@ export type DiagResult = {
   platform: string;
   arch: string;
   abi: string;
+  native: NativeModuleInfo[];
 };
 
 export default class Diag extends SfCommand<DiagResult> {
@@ -24,8 +25,11 @@ export default class Diag extends SfCommand<DiagResult> {
       platform: `${os.platform()} ${os.release()}`,
       arch: os.arch(),
       abi: process.versions.modules,
+      native: await nativeModuleInfo(),
     };
-    for (const [k, v] of Object.entries(result)) this.log(`${k}: ${v}`);
+    const { native, ...rest } = result;
+    for (const [k, v] of Object.entries(rest)) this.log(`${k}: ${v}`);
+    for (const n of native) this.log(`${n.name}: ${n.ok ? n.version : `FAILED (${n.error})`}`);
     return result;
   }
 }
