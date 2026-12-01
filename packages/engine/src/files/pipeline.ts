@@ -11,6 +11,7 @@ import type { SafeConnection } from '../safe/safe-connection.js';
 import type { FilesConfig } from '../runner/config.js';
 import { CONFIG_DEFAULTS } from '../runner/config.js';
 import { runPool } from '../runner/pool.js';
+import { BUDGET_OVERHEAD } from '../planner/plan.js';
 import type { FilesStage, FilesStageContext } from '../runner/run.js';
 import { downloadBlob } from './download.js';
 import { safeFileName, withExtension } from './naming.js';
@@ -156,6 +157,19 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
     const items: FileItem[] = [];
     for await (const it of listContentVersions(conn, fcfg, signal)) items.push(it);
     if (fcfg.attachments !== false) for await (const it of listAttachments(conn, fcfg, signal)) items.push(it);
+
+    // One call per download plus the link queries; refuse up front rather than stall at the floor.
+    const toDownload = items.filter((it) => journal.file(it.id)?.status !== 'done').length;
+    const docCount = new Set(items.filter((i) => i.object === 'ContentVersion').map((i) => i.groupId)).size;
+    const needed = Math.ceil((toDownload + Math.ceil(docCount / 200)) * BUDGET_OVERHEAD);
+    const headroom = ctx.apiHeadroom();
+    if (headroom === undefined) throw new SfExfilError("Could not read the org's daily API allowance; file downloads were not started.");
+    if (needed > headroom) {
+      throw new SfExfilError(
+        `Downloading ${toDownload} file(s) needs about ${needed} API calls including a safety margin, ` +
+          `but only ${headroom} can be used before the safety floor. Re-run when the daily allowance has recovered.`,
+      );
+    }
 
     const manifest: FilesManifest = {
       count: items.length,

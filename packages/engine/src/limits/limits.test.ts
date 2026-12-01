@@ -26,6 +26,17 @@ describe('limits', () => {
     expect(s.remainingPct).toBe(50);
   });
 
+  it('headroom is the measured allowance left above the floor, unknown until read', () => {
+    const s = new SafetyFloor(20);
+    expect(s.headroom).toBeUndefined();
+    s.update({ used: 1_000, max: 15_000 });
+    expect(s.headroom).toBe(11_000); // 14,000 left minus a 3,000 reserve
+    s.update({ used: 12_500, max: 15_000 });
+    expect(s.headroom).toBe(0);
+    s.update({ used: 1_000, max: 250_000 }); // same org later with an add-on pack: follow the measured max
+    expect(s.headroom).toBe(199_000);
+  });
+
   it('SafeConnection reports usage from response headers', async () => {
     const t = new FakeTransport();
     t.on('GET', /limits/, () => json({}, 200, { 'Sforce-Limit-Info': 'api-usage=42/100' }));

@@ -57,5 +57,6 @@ describe('estimateBudget', () => {
     expect(b.bulkJobs).toBe(1);
     expect(b.breakdown.files).toBe(100);
     expect(b.pctOfRemaining).toBeCloseTo((b.apiCalls / 10_000) * 100);
+    expect(b.withOverhead).toBe(Math.ceil(b.apiCalls * 1.25));
   });
 });

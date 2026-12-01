@@ -9,9 +9,9 @@ import { checkPermissions, type PermissionCheck } from '../discovery/preflight.j
 import type { SObjectDescribe } from '../discovery/types.js';
 import { ApiError, ApiLimitError, AuthError, CancelledError, SfExfilError, WriteBlockedError } from '../errors.js';
 import { isRetryable } from '../http/retry.js';
-import { readLimits, SafetyFloor } from '../limits/limits.js';
+import { type OrgLimits, readLimits, SafetyFloor } from '../limits/limits.js';
 import { LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
-import { type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, planObject } from '../planner/plan.js';
+import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, planObject } from '../planner/plan.js';
 import { BulkJobExpiredError, readBulk } from '../query/bulk2.js';
 import { readRestKeyset } from '../query/rest-keyset.js';
 import { buildSoql } from '../query/soql.js';
@@ -62,6 +62,8 @@ export type FilesStageContext = {
   signal?: AbortSignal;
   emit: (e: RunEvent) => void;
   shouldPause: () => boolean;
+  /** API calls left before the safety floor (measured), or undefined if the allowance is unknown. */
+  apiHeadroom: () => number | undefined;
 };
 export type FilesStage = (ctx: FilesStageContext) => Promise<Manifest['files']>;
 
@@ -79,6 +81,36 @@ class SafetyPause extends SfExfilError {}
 
 function isFatal(e: unknown): boolean {
   return e instanceof AuthError || e instanceof ApiLimitError || e instanceof WriteBlockedError || isRetryable(e);
+}
+
+const marginPct = Math.round((BUDGET_OVERHEAD - 1) * 100);
+
+/**
+ * Gate the run on the org's measured allowance: the estimate plus a safety margin must fit in what
+ * is left above the safety floor. Fails closed when the allowance can't be read; the org's edition
+ * or licence is never used to guess it.
+ */
+export function checkBudget(est: BudgetEstimate, floor: SafetyFloor, limits: OrgLimits): string | undefined {
+  const headroom = floor.headroom;
+  if (headroom === undefined) {
+    return "Could not read the org's daily API allowance, so the export was not started.";
+  }
+  if (est.withOverhead > headroom) {
+    return (
+      `This export needs about ${est.withOverhead} API calls (estimate ${est.apiCalls} plus a ${marginPct}% margin), ` +
+      `but only ${headroom} can be used before the ${floor.floorPct}% safety floor. ` +
+      'Export fewer objects, wait for the daily allowance to recover, or lower safetyFloorPct.'
+    );
+  }
+  if (est.bulkJobs > 0) {
+    const jobs = limits.DailyBulkV2QueryJobs?.Remaining;
+    const needed = Math.ceil(est.bulkJobs * BUDGET_OVERHEAD);
+    if (jobs === undefined) return "Could not read the org's daily Bulk API job allowance, so the export was not started.";
+    if (needed > jobs) {
+      return `This export needs about ${needed} Bulk API jobs (${est.bulkJobs} plus a ${marginPct}% margin), but only ${jobs} are left today.`;
+    }
+  }
+  return undefined;
 }
 
 function isBulkUnsupported(e: unknown): boolean {
@@ -253,6 +285,9 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
       if (floor.breached) {
         stopReason = `Remaining daily API calls (${Math.round(floor.remainingPct ?? 0)}%) are below the safety floor (${floor.floorPct}%).`;
       }
+      // Gate on the work still to do (a resumed run has finished some objects already).
+      const pending = plans.filter((p) => journal.object(p.object)?.status !== 'done');
+      stopReason ??= checkBudget(estimateBudget(pending, { describeObjects: 0 }, planOpts), floor, limits);
       emit({ type: 'phase', phase: 'export' });
       const exportOne = makeObjectExporter({ cfg, deps, journal, writer, floor, emit, now });
       await runPool(
@@ -297,6 +332,7 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
             // Route warnings through `warn` so they are recorded in the manifest.
             emit: (e) => (e.type === 'warning' ? warn(e.message) : emit(e)),
             shouldPause: () => floor.breached || signal?.aborted === true,
+            apiHeadroom: () => floor.headroom,
           });
           if (floor.breached) stopReason = 'API safety floor reached during file downloads.';
           if (signal?.aborted) stopReason ??= 'Cancelled';

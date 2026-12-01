@@ -28,6 +28,9 @@ afterEach(async () => {
 
 function org(): FakeOrg {
   const o = new FakeOrg();
+  // The fixtures fake million-record counts with 3-record Bulk pages, so the honest estimate is
+  // hundreds of thousands of calls; give the org an allowance that covers it.
+  o.api = { used: 0, max: 10_000_000 };
   o.add({
     describe: { name: 'Account', label: 'Account', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Name', 'string'], ['Employees', 'int'], ['OwnerId', 'reference']).map((f) => (f.name === 'OwnerId' ? { ...f, referenceTo: ['User'], relationshipName: 'Owner' } : f)) },
     records: makeRecords('001', 5, (i) => ({ Name: `Acme ${i}`, Employees: i * 10, OwnerId: '005000000000000001' })),
@@ -143,14 +146,14 @@ describe('runExport', () => {
 
   it('pauses below the API safety floor and resumes later', async () => {
     const o = org();
-    o.api = { used: 70_000, max: 100_000 };
-    o.usagePerCall = 2_000; // other integrations are busy
+    o.api = { used: 7_000_000, max: 10_000_000 };
+    o.usagePerCall = 200_000; // other integrations are busy
     const first = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
     expect(first.status).toBe('paused');
     expect(first.stopReason).toMatch(/safety floor/);
     expect(first.outputs).toEqual([]);
 
-    o.api = { used: 0, max: 100_000 }; // a new day
+    o.api = { used: 0, max: 10_000_000 }; // a new day
     o.usagePerCall = 1;
     const second = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
     expect(second.status).toBe('complete');
@@ -165,6 +168,38 @@ describe('runExport', () => {
     o.api = { used: 95_000, max: 100_000 };
     const r = await runExport(cfg(), deps(o));
     expect(r.status).toBe('paused');
+    expect(o.transport.requests.some((q) => q.path.includes('/jobs/query'))).toBe(false);
+  });
+
+  it('refuses to start when the estimate plus margin exceeds the measured headroom', async () => {
+    const o = org();
+    o.api = { used: 7_999_900, max: 10_000_000 }; // ~100 calls left above the 20% floor
+    const r = await runExport(cfg(), deps(o));
+    expect(r.status).toBe('paused');
+    expect(r.stopReason).toMatch(/needs about \d+ API calls \(estimate \d+ plus a 25% margin\), but only \d+ can be used before the 20% safety floor/);
+    expect(o.transport.requests.some((q) => q.path.includes('/jobs/query'))).toBe(false);
+    expect(r.manifest.objects.every((x) => x.exported === 0)).toBe(true);
+
+    o.api = { used: 0, max: 10_000_000 }; // allowance recovered: the same run resumes
+    const again = await runExport(cfg(), deps(o));
+    expect(again.status).toBe('complete');
+  });
+
+  it('fails closed when the API allowance cannot be read', async () => {
+    const o = org();
+    o.reportsLimits = false;
+    const r = await runExport(cfg(), deps(o));
+    expect(r.status).toBe('paused');
+    expect(r.stopReason).toMatch(/Could not read the org's daily API allowance/);
+    expect(o.transport.requests.some((q) => q.path.includes('/jobs/query'))).toBe(false);
+  });
+
+  it('checks the daily Bulk job allowance before creating jobs', async () => {
+    const o = org();
+    o.bulkJobs = { used: 10_000, max: 10_000 };
+    const r = await runExport(cfg(), deps(o));
+    expect(r.status).toBe('paused');
+    expect(r.stopReason).toMatch(/Bulk API jobs .* only 0 are left/);
     expect(o.transport.requests.some((q) => q.path.includes('/jobs/query'))).toBe(false);
   });
 

@@ -6,7 +6,7 @@ describe('progress renderer', () => {
     const lines: string[] = [];
     const warns: string[] = [];
     const r = createProgressRenderer({ log: (s) => lines.push(s), warn: (s) => warns.push(s) });
-    r({ type: 'plan', objects: 3, estimatedRecords: 1_234_567, resumed: false, budget: { apiCalls: 120, bulkJobs: 1, pctOfRemaining: 0.5, breakdown: { describes: 1, rest: 1, bulk: 1, files: 0 } } });
+    r({ type: 'plan', objects: 3, estimatedRecords: 1_234_567, resumed: false, budget: { apiCalls: 120, withOverhead: 150, bulkJobs: 1, pctOfRemaining: 0.5, breakdown: { describes: 1, rest: 1, bulk: 1, files: 0 } } });
     r({ type: 'object', object: 'Account', status: 'done', api: 'bulk', rows: 1_000_000 });
     r({ type: 'progress', object: 'Contact', rows: 50 });
     r({ type: 'progress', object: 'Contact', rows: 150_000, expected: 200_000 });
