@@ -136,6 +136,18 @@ describe('files pipeline', () => {
     expect(zip.has('_file_links.csv')).toBe(true);
   });
 
+  it('does not start downloads the remaining API allowance cannot cover', async () => {
+    const { o, downloads } = org();
+    // Objects export normally; by the files phase almost nothing is left above the 20% floor.
+    const onEvent = (e: { type: string; phase?: string }) => {
+      if (e.type === 'phase' && e.phase === 'files') o.api.used = 79_995;
+    };
+    const r = await runExport(cfg(), deps(o, { onEvent }));
+    expect(r.status).toBe('paused');
+    expect(r.stopReason).toMatch(/Downloading \d+ file\(s\) needs about \d+ API calls/);
+    expect(downloads).toEqual([]);
+  });
+
   it('resumes downloads without fetching completed files again', async () => {
     const { o, downloads } = org();
     const ac = new AbortController();

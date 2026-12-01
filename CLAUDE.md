@@ -80,6 +80,11 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
   - Auth, daily-limit, write-blocked and retry-exhausted network errors, the safety floor and cancel all set the run to `paused`. The writer is disposed (not closed), so the output stays resumable.
   - An expired Bulk job (404, or older than 6.5 days) restarts the object.
   - Bulk "not supported" falls back to REST.
+- **API budget gate (never infer limits from org edition or licence; always measure):**
+  - `checkBudget` runs before any export work: the estimate × `BUDGET_OVERHEAD` (1.25) must fit in `SafetyFloor.headroom`, which is the measured calls left above the floor. The same margin applies to `DailyBulkV2QueryJobs`.
+  - It fails closed: if the allowance can't be read, the run pauses. On a resume, finished objects don't count against the estimate.
+  - The files stage repeats the check after listing (`ctx.apiHeadroom`).
+  - In `run.test.ts`, the fake org has a 10M allowance because its fake million-record counts with 3-record Bulk pages produce honestly huge estimates.
 - Never `break` out of a source loop on the final page. Let the generator finish so it deletes its Bulk job.
 - The manifest (`manifest/manifest.ts`) records expected (exact `COUNT()`), exported, delta, API and reason, SOQL, skipped fields, `notExported`, warnings, budget and `apiCallsUsed`. Unencrypted runs also write `<base>.manifest.json`.
 - Tests: `test/fake-org.ts` is an in-memory org (describes, counts, keyset SOQL, Bulk jobs, and the `Sforce-Limit-Info` header). `runner/run.test.ts` covers resume, expiry, safety floor, failure isolation and the fallback.

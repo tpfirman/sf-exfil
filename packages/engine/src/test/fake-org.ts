@@ -27,6 +27,10 @@ export class FakeOrg {
   public api = { used: 0, max: 100_000 };
   /** Extra API usage added per request (simulate other integrations). */
   public usagePerCall = 1;
+  /** Daily Bulk API 2.0 query jobs, as reported by /limits. */
+  public bulkJobs = { used: 0, max: 10_000 };
+  /** Set false to simulate an org whose API allowance can't be read (no /limits entry, no header). */
+  public reportsLimits = true;
   public readonly jobs = new Map<string, Job>();
   public perms = { PermissionsViewAllData: true, PermissionsApiEnabled: true };
   #jobSeq = 0;
@@ -45,7 +49,16 @@ export class FakeOrg {
           .map((o) => ({ name: o.describe.name, count: o.approxCount ?? o.records.length })),
       }),
     );
-    t.on('GET', r('/limits'), () => this.#ok({ DailyApiRequests: { Max: this.api.max, Remaining: this.api.max - this.api.used } }));
+    t.on('GET', r('/limits'), () =>
+      this.#ok(
+        this.reportsLimits
+          ? {
+              DailyApiRequests: { Max: this.api.max, Remaining: this.api.max - this.api.used },
+              DailyBulkV2QueryJobs: { Max: this.bulkJobs.max, Remaining: this.bulkJobs.max - this.bulkJobs.used },
+            }
+          : {},
+      ),
+    );
     t.on('GET', r(String.raw`/(query|queryAll)\?q=(.*)`), (_q, m) => this.#query(decodeURIComponent(m[2] ?? '')));
     t.on('POST', r('/jobs/query'), (req) => this.#createJob(req));
     t.on('GET', r(String.raw`/jobs/query/(\w+)`), (_q, m) => this.#getJob(m[1] ?? ''));
@@ -68,7 +81,7 @@ export class FakeOrg {
 
   #tick(res: Response): Response {
     this.api.used += this.usagePerCall;
-    res.headers.set('Sforce-Limit-Info', `api-usage=${this.api.used}/${this.api.max}`);
+    if (this.reportsLimits) res.headers.set('Sforce-Limit-Info', `api-usage=${this.api.used}/${this.api.max}`);
     return res;
   }
 

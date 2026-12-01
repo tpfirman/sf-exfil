@@ -56,6 +56,16 @@ export class SafetyFloor {
     return ((this.#usage.max - this.#usage.used) / this.#usage.max) * 100;
   }
 
+  /**
+   * API calls that can still be spent before the floor is reached, or undefined when the org's
+   * allowance has not been read. Always measured, never inferred from the org's edition.
+   */
+  public get headroom(): number | undefined {
+    const u = this.#usage;
+    if (!u || u.max <= 0) return undefined;
+    return Math.max(0, u.max - u.used - Math.ceil((u.max * this.floorPct) / 100));
+  }
+
   /** True when remaining API calls are below the floor and the run should pause. */
   public get breached(): boolean {
     const r = this.remainingPct;

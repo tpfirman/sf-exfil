@@ -100,7 +100,16 @@ export function isPlanProblem(p: ObjectPlan | PlanProblem): p is PlanProblem {
   return 'problem' in p;
 }
 
+/**
+ * Safety margin applied to every API estimate before it is compared with the org's measured
+ * headroom: retries, 401 refreshes, extra Bulk polls and REST nextRecordsUrl pages all cost calls
+ * the estimate can't see.
+ */
+export const BUDGET_OVERHEAD = 1.25;
+
 export type BudgetEstimate = {
+  /** apiCalls with BUDGET_OVERHEAD applied; this is what the run is gated on. */
+  withOverhead: number;
   apiCalls: number;
   bulkJobs: number;
   /** Percentage of today's remaining API calls this run is expected to use, when known. */
@@ -133,7 +142,7 @@ export function estimateBudget(
   }
   const files = (extra.files ?? 0) + (extra.linkQueries ?? 0);
   const apiCalls = describes + rest + bulk + files;
-  const out: BudgetEstimate = { apiCalls, bulkJobs, breakdown: { describes, rest, bulk, files } };
+  const out: BudgetEstimate = { apiCalls, withOverhead: Math.ceil(apiCalls * BUDGET_OVERHEAD), bulkJobs, breakdown: { describes, rest, bulk, files } };
   if (extra.remainingApiCalls !== undefined && extra.remainingApiCalls > 0) {
     out.pctOfRemaining = (apiCalls / extra.remainingApiCalls) * 100;
   }
