@@ -86,6 +86,22 @@ describe('local server security', () => {
   });
 });
 
+describe('static UI', () => {
+  it('serves the app, falls back for client routes and 404s missing files', async () => {
+    const ui = path.join(dir, 'ui');
+    await mkdir(path.join(ui, 'assets'), { recursive: true });
+    await writeFile(path.join(ui, 'index.html'), '<!doctype html><title>app</title>');
+    await writeFile(path.join(ui, 'assets', 'app.js'), 'console.log(1)');
+    const { app } = setup({ uiDir: ui });
+    const get = (url: string) => app.inject({ url, headers: { host: HOST } });
+    expect((await get('/')).body).toContain('<title>app</title>');
+    expect((await get('/report')).body).toContain('<title>app</title>');
+    expect((await get('/assets/app.js')).headers['content-type']).toContain('javascript');
+    expect((await get('/assets/missing.js')).statusCode).toBe(404);
+    expect((await app.inject({ url: '/', headers: { host: 'evil.example.com' } })).statusCode).toBe(403);
+  });
+});
+
 describe('orgs, objects and plan', () => {
   it('lists orgs and validates login requests before spawning anything', async () => {
     const { call, login } = setup();

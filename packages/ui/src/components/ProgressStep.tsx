@@ -69,10 +69,8 @@ export function ProgressStep(props: {
       <div className="stats">
         <div className="stat">
           <div className="stat-label">{model.phase ? PHASES[model.phase] : 'Starting'}</div>
-          <div className="stat-value">
-            {fmt(s.done)} / {fmt(total || model.objects.length)}
-          </div>
-          <div className="stat-sub">objects done{s.failed ? `, ${s.failed} failed` : ''}</div>
+          <div className="stat-value">{total || model.objects.length ? `${fmt(s.done)} / ${fmt(total || model.objects.length)}` : '…'}</div>
+          <div className="stat-sub">{total || model.objects.length ? `objects done${s.failed ? `, ${s.failed} failed` : ''}` : 'planning the export'}</div>
           <Meter value={s.done + s.failed} max={total || 1} label="Objects finished" />
         </div>
         <div className="stat">

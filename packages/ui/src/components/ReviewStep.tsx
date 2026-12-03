@@ -10,6 +10,7 @@ export function ReviewStep(props: {
   starting: boolean;
   startError: string | null;
   onBack: () => void;
+  onEditOptions: () => void;
   onStart: (fresh: boolean) => void;
 }) {
   const { api, org, profile } = props;
@@ -77,7 +78,13 @@ export function ReviewStep(props: {
 
           {plan.budgetProblem ? (
             <Alert kind="error" title="This export can't start right now">
-              {plan.budgetProblem}
+              <p className="alert-p">{plan.budgetProblem}</p>
+              <p className="alert-p">
+                Select fewer objects, try again later (the allowance is a rolling 24 hours), or lower the API safety floor.{' '}
+                <button type="button" className="link" onClick={props.onEditOptions}>
+                  Change the safety floor
+                </button>
+              </p>
             </Alert>
           ) : null}
           {plan.warnings.map((w) => (

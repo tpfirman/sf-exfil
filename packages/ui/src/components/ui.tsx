@@ -75,11 +75,11 @@ export function Check({ label, checked, onChange, hint, disabled }: { label: Rea
   );
 }
 
-export function Meter({ value, max, label }: { value: number; max: number; label?: string }) {
+export function Meter({ value, max, label, warn }: { value: number; max: number; label?: string; warn?: boolean }) {
   const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
   return (
     <div className="meter" role="progressbar" aria-valuemin={0} aria-valuemax={max} aria-valuenow={value} aria-label={label}>
-      <div className="meter-fill" style={{ width: `${pct}%` }} />
+      <div className={`meter-fill${warn ? ' meter-warn' : ''}`} style={{ width: `${pct}%` }} />
     </div>
   );
 }

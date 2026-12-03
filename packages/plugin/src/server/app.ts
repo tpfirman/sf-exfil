@@ -284,7 +284,9 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
   if (deps.uiDir && existsSync(path.join(deps.uiDir, 'index.html'))) {
     void app.register(fastifyStatic, { root: deps.uiDir, index: ['index.html'], wildcard: false });
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+      // Client-side routes get the app; a missing file (e.g. /assets/x.js) is a real 404, never the HTML page.
+      const isRoute = req.method === 'GET' && !req.url.startsWith('/api/') && !path.extname(req.url.split('?')[0] ?? '');
+      if (isRoute) return reply.sendFile('index.html');
       return reply.code(404).send({ error: 'Not found.', kind: 'not-found' });
     });
   }

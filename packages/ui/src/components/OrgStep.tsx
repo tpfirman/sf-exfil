@@ -132,7 +132,8 @@ function OverviewCard({ overview }: { overview: Overview }) {
             {api ? (
               <>
                 {fmt(api.Remaining)} of {fmt(api.Max)}
-                <Meter value={api.Remaining} max={api.Max} label="API calls left today" />
+                <Meter value={api.Remaining} max={api.Max} label="API calls left today" warn={api.Remaining / api.Max < 0.2} />
+                {api.Remaining / api.Max < 0.2 ? <span className="field-hint">Below the default 20% safety floor: exports will wait until the allowance recovers, unless you lower the floor in Options.</span> : null}
               </>
             ) : (
               'unknown'

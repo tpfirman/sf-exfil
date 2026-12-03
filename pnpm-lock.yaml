@@ -87,6 +87,10 @@ importers:
       fastify:
         specifier: 5.12.8
         version: 5.12.8
+    devDependencies:
+      '@sf-exfil/ui':
+        specifier: workspace:*
+        version: link:../ui
 
   packages/ui:
     dependencies:
