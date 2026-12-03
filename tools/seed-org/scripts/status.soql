@@ -1,0 +1,1 @@
+SELECT ApexClass.Name, Status, JobItemsProcessed, TotalJobItems, NumberOfErrors, ExtendedStatus, CreatedDate FROM AsyncApexJob WHERE ApexClass.Name IN ('SfxSeedData', 'SfxSeedCleanup') ORDER BY CreatedDate DESC LIMIT 5
