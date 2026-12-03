@@ -12,8 +12,21 @@ sf-exfil-out/
 *.duckdb.wal
 *.sqlite
 *.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.db
+# CSV-zip exports and the encrypted files bundle (<base>-files.zip)
+*.zip
+# Manifests hold org IDs, usernames and SOQL
+*.manifest.json
+# Downloaded files when exporting into the repo root (-d .); anchored so src/files/ stays tracked
+/files/
+*.log
 !packages/engine/test/fixtures/**
 oclif.manifest.json
 .claude/settings.local.json
 .claude/scheduled_tasks*
+
+# sf CLI local state (tools/seed-org)
+.sf/
+.sfdx/
