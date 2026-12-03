@@ -108,6 +108,7 @@ describe('orgs, objects and plan', () => {
   it('lists discovered objects', async () => {
     const r = (await setup().call('GET', '/api/orgs/dev/objects')).json();
     expect(r.objects.map((o: { name: string }) => o.name)).toEqual(expect.arrayContaining(['Account', 'Contact']));
+    expect(r.objects.find((o: { name: string }) => o.name === 'Account')).toMatchObject({ exportable: true, businessDefault: true });
   });
 
   it('plans an export without writing anything', async () => {

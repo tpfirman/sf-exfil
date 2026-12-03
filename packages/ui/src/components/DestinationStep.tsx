@@ -1,0 +1,116 @@
+import { useEffect, useState } from 'react';
+import type { Api } from '../api.js';
+import type { Destination, Writer } from '../wizard.js';
+import { FolderPicker } from './FolderPicker.js';
+import { Alert, Button, Check, Field } from './ui.js';
+
+const WRITERS: Array<{ id: Writer; title: string; text: string }> = [
+  { id: 'duckdb', title: 'DuckDB', text: 'One database file, updated in place on each run. Fast for analysis.' },
+  { id: 'sqlite', title: 'SQLite', text: 'One database file, updated in place. Opens in almost any tool.' },
+  { id: 'csv-zip', title: 'CSV zip', text: 'A dated zip of CSV files per run, a snapshot you can open anywhere.' },
+];
+
+export function passwordProblem(encrypt: boolean, pw: string, pw2: string): string | null {
+  if (!encrypt) return null;
+  if (pw.length < 8) return 'Use at least 8 characters.';
+  if (pw !== pw2) return 'The passwords do not match.';
+  return null;
+}
+
+export function DestinationStep(props: {
+  api: Api;
+  org: string;
+  value: Destination;
+  onChange: (d: Destination) => void;
+  password: string;
+  onPassword: (p: string) => void;
+  onBack: () => void;
+  onNext: () => void;
+}) {
+  const { api, org, value } = props;
+  const [defaults, setDefaults] = useState<{ outDir: string; baseName: string } | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [pw2, setPw2] = useState(props.password);
+  const set = <K extends keyof Destination>(k: K, v: Destination[K]) => props.onChange({ ...value, [k]: v });
+
+  useEffect(() => {
+    let live = true;
+    api.defaults(org, value.writer).then((d) => live && setDefaults(d), () => {});
+    return () => {
+      live = false;
+    };
+  }, [api, org, value.writer]);
+
+  const pwProblem = passwordProblem(value.encrypt, props.password, pw2);
+  const ext = value.writer === 'csv-zip' ? '.zip' : value.writer === 'duckdb' ? '.duckdb' : '.sqlite';
+
+  return (
+    <section className="panel" aria-labelledby="dest-h">
+      <h1 id="dest-h">Destination</h1>
+
+      <div className="writer-list" role="radiogroup" aria-label="Output format">
+        {WRITERS.map((w) => (
+          <button key={w.id} type="button" role="radio" aria-checked={value.writer === w.id} className={`writer-card${value.writer === w.id ? ' selected' : ''}`} onClick={() => set('writer', w.id)}>
+            <span className="org-name">{w.title}</span>
+            <span className="muted">{w.text}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="card">
+        <Field label="Output folder" hint={`Default: ${defaults?.outDir ?? '~/sf-exfil/<org>'}`}>
+          {(id) => (
+            <div className="input-row">
+              <input id={id} value={value.outDir} placeholder={defaults?.outDir ?? ''} onChange={(e) => set('outDir', e.target.value)} />
+              <Button onClick={() => setPicking(true)}>Browse…</Button>
+            </div>
+          )}
+        </Field>
+        <Field label="File name" hint={`Saved as ${(value.baseName.trim() || defaults?.baseName) ?? '…'}${ext}. {alias} and {date} are filled in for you.`}>
+          {(id) => <input id={id} value={value.baseName} placeholder={defaults?.baseName ?? ''} onChange={(e) => set('baseName', e.target.value)} />}
+        </Field>
+      </div>
+
+      <div className="card">
+        <Check
+          label="Encrypt the output"
+          hint={value.writer === 'csv-zip' ? 'AES-256 zip (open it with 7-Zip or similar).' : 'Encrypted database; downloaded files go into an AES-256 zip next to it.'}
+          checked={value.encrypt}
+          onChange={(v) => set('encrypt', v)}
+        />
+        {value.encrypt ? (
+          <div className="grid-2 indent">
+            <Field label="Password" hint="Never saved. You'll need it to open the output.">
+              {(id) => <input id={id} type="password" autoComplete="new-password" value={props.password} onChange={(e) => props.onPassword(e.target.value)} />}
+            </Field>
+            <Field label="Repeat password" error={props.password && pw2 ? pwProblem : null}>
+              {(id) => <input id={id} type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} />}
+            </Field>
+          </div>
+        ) : null}
+        {value.encrypt ? <Alert kind="info">While the export runs, parts of the output are plaintext in the output folder. They are removed when it finishes.</Alert> : null}
+      </div>
+
+      {picking ? (
+        <FolderPicker
+          api={api}
+          start={value.outDir || defaults?.outDir || ''}
+          onCancel={() => setPicking(false)}
+          onPick={(p) => {
+            set('outDir', p);
+            setPicking(false);
+          }}
+        />
+      ) : null}
+
+      <div className="actions">
+        <Button kind="ghost" onClick={props.onBack}>
+          Back
+        </Button>
+        <Button kind="primary" disabled={pwProblem !== null} onClick={props.onNext}>
+          Next: review
+        </Button>
+      </div>
+    </section>
+  );
+}

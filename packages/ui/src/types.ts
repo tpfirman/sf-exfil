@@ -1,0 +1,62 @@
+import type {
+  BudgetEstimate,
+  DiscoveredObject,
+  Manifest,
+  OrgInfo,
+  OrgSummary,
+  PermissionCheck,
+  Profile,
+  RunConfig,
+  RunEvent,
+} from '@sf-exfil/engine';
+
+export type { DiscoveredObject, Manifest, OrgInfo, OrgSummary, PermissionCheck, Profile, RunConfig, RunEvent };
+
+export type Limit = { Max: number; Remaining: number };
+
+/** An object as the server lists it: the engine's classification plus its exportability rule. */
+export type OrgObject = DiscoveredObject & { exportable: boolean };
+
+export type Overview = {
+  org: OrgInfo;
+  permissions: PermissionCheck;
+  limits: { apiRequests: Limit | null; bulkJobs: Limit | null };
+};
+
+export type PlannedObject = {
+  name: string;
+  api: 'rest' | 'bulk';
+  reason: string;
+  estimatedRecords: number | null;
+  fields: number;
+  skippedFields: number;
+};
+
+export type PlanSummary = {
+  config: RunConfig;
+  objects: PlannedObject[];
+  notExported: Array<{ name: string; reason: string }>;
+  budget: BudgetEstimate;
+  warnings: string[];
+  budgetProblem: string | null;
+  permissions: PermissionCheck | null;
+  apiRequests: Limit | null;
+};
+
+export type RunState = 'running' | 'pausing' | 'paused' | 'complete' | 'partial' | 'failed';
+export type StreamEvent = RunEvent | { type: 'state'; state: RunState };
+
+export type RunSnapshot = {
+  id: string;
+  org: string;
+  state: RunState;
+  config: RunConfig;
+  startedAt: string;
+  result?: { status: string; manifest: Manifest; outputs: string[]; stopReason?: string };
+  error?: string;
+  lastSeq: number;
+};
+
+export type DirListing = { path: string; parent: string | null; dirs: string[]; roots: string[] };
+
+export type Session = { version: string; sfCli: string; platform: string };

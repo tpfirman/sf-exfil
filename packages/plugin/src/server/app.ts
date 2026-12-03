@@ -8,6 +8,7 @@ import {
   checkPermissions,
   createFilesStage,
   discover,
+  isExportable,
   type FilesStage,
   type OrgInfo,
   type OrgSummary,
@@ -159,7 +160,8 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
 
   app.get('/api/orgs/:org/objects', async (req) => {
     const { org } = req.params as { org: string };
-    return withConn(org, async ({ conn }) => ({ objects: await discover(conn) }));
+    // `exportable` carries the engine's rule to the browser, which can't import engine code.
+    return withConn(org, async ({ conn }) => ({ objects: (await discover(conn)).map((o) => ({ ...o, exportable: isExportable(o) })) }));
   });
 
   /** Default output folder and file name for an org and writer (what resolveProfile would pick). */
