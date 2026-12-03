@@ -25,6 +25,11 @@ export type ObjectPlan = {
   /** Full SOQL (for Bulk) / base SOQL without keyset predicate (for REST). Recorded in the manifest. */
   soql: string;
   estimatedRecords?: number;
+  /**
+   * False for setup objects identified by DurableId, whose Id is a shared placeholder
+   * (000000000000000AAA): they can't be paged by Id or deduplicated on it.
+   */
+  idIsKey: boolean;
 };
 
 export type PlanProblem = { object: string; problem: string };
@@ -93,6 +98,7 @@ export function planObject(
     ...(where ? { where } : {}),
     soql: buildSoql(obj.name, names, where ? { where } : {}),
     ...(approxCount !== undefined ? { estimatedRecords: approxCount } : {}),
+    idIsKey: !describe.fields.some((f) => f.name === 'DurableId'),
   };
 }
 

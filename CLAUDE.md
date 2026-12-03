@@ -43,6 +43,12 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 
 ## Discovery notes
 - `discovery/registry.json` is the special-case registry (required filters, Bulk-unsupported objects, system objects and suffixes, files-pipeline objects). It's best-effort: refine it from real-org integration runs rather than adding code branches.
+- Real-org findings so far (2026-12-03, a Developer Edition org):
+  - The "business" preset selected about 700 objects; a full export uses about 2,060 API calls.
+  - Event Monitoring logs (`*Event`, `*EventStore`), `FormulaFunction*` and `EmbeddedService*` are `system`.
+  - Objects that need a specific filter, and Data.com objects, are `unsupported`.
+  - `countUnreliable` lists objects whose `COUNT()` disagrees with `SELECT` (`DeleteEvent`, `RecordType`). The manifest records the note as `countNote`.
+- The planner's `COUNT()` is advisory. Any `ApiError` (including a 500 from `COUNT()` on `RecordActionHistory`) leaves the count unknown instead of stopping the run.
 - Categories are standard, custom, managed (namespace from `ns__X__c`), history (included in "business"), system (hidden), and bigObject, external and unsupported (never exported).
 - `ContentDocumentLink` is never exported as a plain object. The files pipeline queries it in LinkedEntityId batches.
 - `SafeConnection` reads the `Sforce-Limit-Info: api-usage=N/M` header on every response, so `SafetyFloor` tracks usage without spending calls on `/limits`. The parser must not match `per-app-api-usage`.
@@ -51,6 +57,8 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 ## Query layer
 - Both sources yield `SourceItem { batch: { columns, rows: (string|null)[][] }, checkpoint, done }`. REST values are normalised to Bulk's CSV form (`toCell`): empty means null, booleans become `true`/`false`, and `+0000` datetimes become `Z`.
 - REST uses keyset pages (`WHERE Id > :last ORDER BY Id LIMIT 2000`, then follows nextRecordsUrl inside the page), so it can resume from `lastId`. It always yields a final item with `done: true`, even an empty one.
+- Some objects reject `ORDER BY Id` (Event Monitoring logs, `FormulaFunction`, `ActivityFieldHistory`). For those, the reader falls back to one plain query that follows nextRecordsUrl. Its checkpoints are marked `unordered`, and `canResume` restarts such an object instead of resuming it.
+- Setup objects with a `DurableId` field (`ApexPageInfo`, `AppDefinition`) give every row the placeholder Id `000000000000000AAA`. The planner sets `idIsKey: false`, so they are read unordered and written with `key: null` (no dedupe).
 - Bulk 2.0 pages (`maxRecords`, default 25k) are buffered and yielded whole with `nextLocator`. A body-stream failure refetches the same page. Use `stream.pipeline`, not `.pipe()`, or source errors hang the parser.
 - The planner uses REST below 50k approximate records, when the count is unknown, or when Bulk is unsupported. It switches to Bulk when the REST URL would be too long. It reports a `PlanProblem` (field `problem`) when an object is too wide for one query.
 - Deferred: the CSV fast path (piping Bulk CSV straight into the zip writer). Today everything is parsed and re-stringified.
@@ -60,7 +68,9 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - Resume model: pages are durable once `writePage` returns. On resume, `afterPage` drops staged pages after the last journalled page.
   - CSV uses page files under `.sf-exfil/csv-parts`.
   - SQLite and DuckDB use a `_stage_<Object>` table with a `_page` column.
-  - DuckDB also dedupes by Id at commit (QUALIFY row_number), and SQLite's stage has `Id` as primary key.
+  - DuckDB dedupes by the schema's row key at commit (QUALIFY row_number), and SQLite's stage uses that key as its primary key.
+  - The row key is `rowKey(schema)`: `Id` by default, or `null` for no dedupe.
+  - SQLite switches back to `journal_mode = DELETE` on close, so the finished file stays self-contained.
 - Every writer must pass `writers/contract.test.ts` (`describe.each` over `WRITERS`). Adding a writer means adding a factory to `writers/registry.ts`, and the suite then runs it.
 - Typed mode: SF type, then `logicalType`, then a dialect type. The cast runs in SQL at commit, because staging is all text. SQLite has no date types (ISO text); decimals are NUMERIC (float). DuckDB uses DECIMAL(p,s) and TIMESTAMP (UTC, naive).
 - Encryption:
@@ -134,11 +144,14 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] Runner, journal and resume, manifest (`engine/src/runner`, `engine/src/manifest`)
 - [x] Files pipeline (`engine/src/files`)
 - [x] CLI commands and profile schema (`plugin/src/commands/exfil/*`, `engine/src/profile`, `engine/src/diag`)
-- [~] Integration tests: `engine/test/integration/real-org.test.ts` is written (read-only, skipped unless `SFX_IT_ORG` is set). Still to do once the org exists:
-  - Run them: `SFX_IT_ORG=sfx-dev pnpm test:it`
-  - Phase 0 auth and refresh spikes against the real org
-  - A seed script for the dev org (custom object with compound, currency and time fields, files and notes), guarded to refuse production
-  - Refine `registry.json` from real results
+- [x] Integration tests pass against `sfx-dev`, a Trailhead playground (Developer Edition). Run them with `SFX_IT_ORG=sfx-dev pnpm test:it`.
+- [x] Full `sf exfil run` against the real org: complete, about 670 objects, files checksummed, in SQLite and DuckDB.
+- [x] Seed script in `tools/seed-org` (Apex `SfxSeedData` / `SfxSeedCleanup`): refuses production and checks storage. A Developer Edition org's 5 MB caps it at about 70 accounts. `sfx-dev` is seeded with 50.
+  - Leftover Trailhead validation rules in an org can block cleanup.
+  - Notes need Setup > Notes Settings.
+- [ ] Still to do:
+  - A custom object with compound, currency and time fields in the seed
+  - Phase 0 auth and refresh spikes
 
 ## Key facts learned (details in docs/spikes.md)
 - Native deps are ABI-independent (N-API prebuilds). Keep `onlyBuiltDependencies: []` in `pnpm-workspace.yaml`, because listing better-sqlite3 forces a failing node-gyp build.

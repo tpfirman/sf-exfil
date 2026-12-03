@@ -243,6 +243,44 @@ describe('runExport', () => {
     expect(r.manifest.objects.find((x) => x.name === 'AccountHistory')).toMatchObject({ api: 'bulk', exported: 4 });
   });
 
+  it('exports objects that cannot be sorted by Id with an unordered query', async () => {
+    const o = org();
+    o.add({
+      describe: { name: 'LoginLog__c', label: 'Login log', custom: true, queryable: true, fields: fields(['Id', 'id'], ['User__c', 'string']) },
+      records: makeRecords('a05', 4, (i) => ({ User__c: `u${i}` })),
+      unsortable: true,
+    });
+    const r = await runExport(cfg(), deps(o));
+    expect(r.status).toBe('complete');
+    expect(r.manifest.objects.find((x) => x.name === 'LoginLog__c')).toMatchObject({ api: 'rest', exported: 4, status: 'done' });
+    expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'LoginLog__c').rows).toHaveLength(4);
+  });
+
+  it('keeps every row of setup objects whose Id is a shared placeholder', async () => {
+    const o = org();
+    o.add({
+      describe: { name: 'PageInfo__c', label: 'Page info', custom: true, queryable: true, fields: fields(['Id', 'id'], ['DurableId', 'string'], ['Name', 'string']) },
+      records: [1, 2, 3].map((i) => ({ Id: '000000000000000AAA', DurableId: `066${i}`, Name: `Page ${i}` })),
+    });
+    const r = await runExport(cfg(), deps(o));
+    expect(r.manifest.objects.find((x) => x.name === 'PageInfo__c')).toMatchObject({ expected: 3, exported: 3, status: 'done' });
+    const q = o.transport.requests.map((x) => decodeURIComponent(x.path)).filter((p) => p.includes('FROM PageInfo__c') && !p.includes('COUNT()'));
+    expect(q.every((p) => !p.includes('ORDER BY'))).toBe(true);
+  });
+
+  it("explains count gaps for objects whose COUNT() is known to over-count", async () => {
+    const o = org();
+    o.add({ describe: { name: 'RecordType', label: 'Record Type', custom: false, queryable: true, fields: fields(['Id', 'id']) }, records: makeRecords('012', 2) });
+    const orig = o.transport.request.bind(o.transport);
+    o.transport.request = async (req) =>
+      req.path.includes(encodeURIComponent('SELECT COUNT() FROM RecordType'))
+        ? new Response(JSON.stringify({ totalSize: 5, done: true, records: [] }), { status: 200 })
+        : orig(req);
+    const r = await runExport(cfg({ objects: ['RecordType'] }), deps(o));
+    expect(r.manifest.objects.find((x) => x.name === 'RecordType')).toMatchObject({ expected: 5, exported: 2, countNote: expect.stringContaining('COUNT()') });
+    expect(r.manifest.objects.find((x) => x.name === 'Account')?.countNote).toBeUndefined();
+  });
+
   it('falls back to REST when Bulk does not support an object', async () => {
     const o = org();
     const contact = o.objects.get('Contact');

@@ -40,7 +40,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
   public static override readonly flags = {
     'target-org': Flags.optionalOrg({ char: 'o', summary: 'Org alias or username (overrides the profile).' }),
     profile: Flags.file({ char: 'p', exists: true, summary: 'Profile JSON file describing the export.' }),
-    preset: Flags.string({ options: ['business', 'everything'], summary: 'Quick-select objects ("business" = all business data).' }),
+    preset: Flags.string({ options: ['business', 'everything', 'none'], summary: 'Quick-select objects ("business" = all business data, "none" = only --objects).' }),
     objects: Flags.string({ multiple: true, delimiter: ',', summary: 'Object API names to export.' }),
     exclude: Flags.string({ multiple: true, delimiter: ',', summary: 'Object API names to leave out.' }),
     writer: Flags.string({ char: 'w', options: ['duckdb', 'sqlite', 'csv-zip'], summary: 'Output format (default duckdb).' }),
@@ -76,7 +76,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
       profile = parseProfile(raw);
     }
     const f = flags as {
-      preset?: 'business' | 'everything';
+      preset?: 'business' | 'everything' | 'none';
       objects?: string[];
       exclude?: string[];
       writer?: 'duckdb' | 'sqlite' | 'csv-zip';
@@ -165,9 +165,9 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
         expected: o.expected ?? '',
         exported: o.exported,
         delta: o.delta ?? '',
-        error: o.error ?? '',
+        notes: o.error ?? o.countNote ?? '',
       })),
-      columns: ['object', 'status', 'api', 'expected', 'exported', 'delta', 'error'],
+      columns: ['object', 'status', 'api', 'expected', 'exported', 'delta', 'notes'],
     });
     if (m.notExported.length > 0) {
       this.log('\nNot exported:');

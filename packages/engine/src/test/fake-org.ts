@@ -12,6 +12,8 @@ export type FakeObject = {
   global?: Partial<GlobalSObject>;
   /** Make Bulk job creation fail as unsupported. */
   bulkUnsupported?: boolean;
+  /** Reject ORDER BY Id, like Event Monitoring logs and FormulaFunction. */
+  unsortable?: boolean;
   /** Make every SELECT on this object fail with this error. */
   queryError?: { status: number; errorCode: string; message: string };
 };
@@ -130,6 +132,9 @@ export class FakeOrg {
     }
     const sel = this.#select(soql);
     if (sel instanceof Response) return sel;
+    if (sel.object.unsortable && soql.includes('ORDER BY')) {
+      return this.#ok([{ errorCode: 'MALFORMED_QUERY', message: `${sel.object.describe.name}: column Id is not supported in ORDER BY clause` }], 400);
+    }
     const rows = sel.rows.slice(0, sel.limit ?? sel.rows.length);
     return this.#ok({
       totalSize: rows.length,

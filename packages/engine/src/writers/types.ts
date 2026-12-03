@@ -16,7 +16,21 @@ export type WriterContext = {
   password?: string;
 };
 
-export type ObjectSchema = { object: string; fields: FieldDescribe[] };
+export type ObjectSchema = {
+  object: string;
+  fields: FieldDescribe[];
+  /**
+   * Column that uniquely identifies a row, used to drop copies of replayed pages. Defaults to `Id`.
+   * `null` means rows have no unique key (e.g. setup objects whose Id is a placeholder such as
+   * 000000000000000AAA), so nothing is deduplicated.
+   */
+  key?: string | null;
+};
+
+/** The dedupe key for a schema (`Id` unless the schema says otherwise). */
+export function rowKey(schema: ObjectSchema): string | null {
+  return schema.key === undefined ? 'Id' : schema.key;
+}
 
 export type BeginOptions = {
   /**

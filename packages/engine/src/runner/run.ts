@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { OrgInfo } from '../auth/org.js';
 import { DescribeCache } from '../discovery/cache.js';
+import { REGISTRY } from '../discovery/classify.js';
 import { describeObjects } from '../discovery/describe.js';
 import { discover, type DiscoveredObject, isExportable, selectPreset } from '../discovery/discover.js';
 import { checkPermissions, type PermissionCheck } from '../discovery/preflight.js';
@@ -131,9 +132,16 @@ async function exactCount(
   try {
     const soql = `SELECT COUNT() FROM ${plan.object}${plan.where ? ` WHERE ${plan.where}` : ''}`;
     const ep = plan.includeDeleted ? 'queryAll' : 'query';
-    const r = await conn.getJson<{ totalSize: number }>(conn.dataPath(`${ep}?q=${encodeURIComponent(soql)}`), signal);
-    return r.totalSize;
+    // A count is advisory: one retry at most, and any API error (including the 5xx some objects
+    // return for COUNT(), e.g. RecordActionHistory) just leaves the count unknown. Auth and
+    // daily-limit errors are not ApiErrors and still stop the run.
+    const res = await conn.request(
+      { method: 'GET', path: conn.dataPath(`${ep}?q=${encodeURIComponent(soql)}`), headers: { Accept: 'application/json' }, signal },
+      { retries: 1 },
+    );
+    return ((await res.json()) as { totalSize: number }).totalSize;
   } catch (e) {
+    if (e instanceof ApiError) return null;
     if (isFatal(e)) throw e;
     return null;
   }
@@ -454,7 +462,7 @@ function makeObjectExporter(x: ExporterCtx) {
 
     for (let attempt = 0; ; attempt++) {
       const sink = await writer.beginObject(
-        { object: name, fields: plan.fields },
+        { object: name, fields: plan.fields, key: plan.idIsKey ? 'Id' : null },
         resume ? { afterPage: resume.lastPage, rowsSoFar: resume.rows } : {},
       );
       let rows = resume?.rows ?? 0;
@@ -509,7 +517,7 @@ function makeObjectExporter(x: ExporterCtx) {
 
   function canResume(prev: ObjectRow | undefined, api: string, at: Date): boolean {
     if (!prev || prev.api !== api) return false;
-    if (api === 'rest') return prev.checkpoint?.kind === 'rest';
+    if (api === 'rest') return prev.checkpoint?.kind === 'rest' && !prev.checkpoint.unordered;
     if (!prev.jobId) return false;
     const created = prev.jobCreatedAt ? Date.parse(prev.jobCreatedAt) : NaN;
     return Number.isFinite(created) && at.getTime() - created < BULK_RESULT_MAX_AGE_MS;
@@ -523,6 +531,7 @@ function makeObjectExporter(x: ExporterCtx) {
         fields: plan.fields,
         ...(plan.where ? { where: plan.where } : {}),
         includeDeleted: plan.includeDeleted,
+        ...(plan.idIsKey ? {} : { unordered: true }),
         ...(cp?.kind === 'rest' && cp.lastId ? { afterId: cp.lastId } : {}),
         ...(deps.tuning?.restPageSize ? { pageSize: deps.tuning.restPageSize } : {}),
         signal,
@@ -569,6 +578,7 @@ function buildManifest(i: {
       expected,
       exported,
       ...(expected !== null ? { delta: exported - expected } : {}),
+      ...(expected !== null && exported !== expected && REGISTRY.countUnreliable[p.object] ? { countNote: REGISTRY.countUnreliable[p.object] } : {}),
       fieldsExported: p.fields.length,
       fieldsSkipped: p.skipped,
       ...(r?.error ? { error: r.error } : {}),

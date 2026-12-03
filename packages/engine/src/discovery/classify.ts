@@ -6,6 +6,8 @@ export type Registry = {
   requiredFilterSuffixes: Record<string, string>;
   filesPipeline: Record<string, string>;
   unsupported: Record<string, string>;
+  /** Objects whose COUNT() doesn't match SELECT; the value explains the gap in the manifest. */
+  countUnreliable: Record<string, string>;
   bulkUnsupported: string[];
   bulkUnsupportedSuffixes: string[];
   systemSuffixes: string[];
@@ -22,6 +24,7 @@ export const REGISTRY: Registry = {
   requiredFilterSuffixes: registryJson.requiredFilterSuffixes,
   filesPipeline: stripComments(registryJson.filesPipeline),
   unsupported: stripComments(registryJson.unsupported),
+  countUnreliable: stripComments(registryJson.countUnreliable),
   bulkUnsupported: registryJson.bulkUnsupported,
   bulkUnsupportedSuffixes: registryJson.bulkUnsupportedSuffixes,
   systemSuffixes: registryJson.systemSuffixes,

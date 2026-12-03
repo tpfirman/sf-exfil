@@ -14,6 +14,8 @@ export type ObjectManifest = {
   exported: number;
   /** exported − expected */
   delta?: number;
+  /** Why expected and exported may differ for this object, when Salesforce's COUNT() is known to over-count. */
+  countNote?: string;
   fieldsExported?: number;
   fieldsSkipped?: SkippedField[];
   error?: string;
