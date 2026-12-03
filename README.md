@@ -29,6 +29,21 @@ Salesforce only accepts plugin signatures hosted on its own domains, so no third
 
 ## Usage
 
+### Web UI
+
+```sh
+sf exfil ui              # opens the UI in your browser
+sf exfil ui -o myOrg     # with an org preselected
+```
+
+The UI walks through choosing an org (or logging in to a new one), choosing objects, options, where to save, a review, live progress with pause/resume, and a report.
+- The Review screen shows the estimated API calls before anything runs, and refuses to start if the export wouldn't fit your org's remaining allowance.
+- Choices can be saved as profiles (`~/.sf-exfil/profiles`), which `sf exfil run --profile` also accepts.
+- The server listens on `127.0.0.1` only, and the link it prints carries a private session token, so keep that link to yourself.
+- Press Ctrl+C to stop. A running export pauses first and can be resumed later.
+
+### Command line
+
 ```sh
 # What can be exported?
 sf exfil objects list -o myOrg

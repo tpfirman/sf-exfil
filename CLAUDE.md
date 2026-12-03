@@ -15,14 +15,18 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 | Command | Purpose |
 |---|---|
 | `pnpm check` | Typecheck, lint and unit tests. **Run it before every commit and regularly while working.** |
-| `pnpm test` | vitest `unit` project: `packages/*/src/**/*.test.ts` |
+| `pnpm test` | vitest `unit` project (`packages/*/src/**/*.test.ts`, node) and `ui` project (`packages/ui/src/**/*.test.tsx`, jsdom) |
 | `pnpm test:it` | vitest `integration` project: `packages/*/test/integration/**`. Needs `SFX_IT_ORG=<alias>`. |
-| `pnpm build` | `tsc` to `dist/` per package |
+| `pnpm build` | Builds engine (`tsc`), then ui (`vite build`), then plugin (`tsc`, then copies `ui/dist` to `plugin/dist/ui`). The plugin's devDependency on `@sf-exfil/ui` sets that order. |
+| `sf exfil ui --no-open --port 4317` | Local UI server for manual testing. UI dev mode: `pnpm --filter @sf-exfil/ui dev` (Vite proxies `/api` to port 4317), then open `http://localhost:5173/#t=<token>`. |
 
 ## Layout
 - `packages/engine` (`@sf-exfil/engine`): pure TS library with no UI or oclif dependencies. All export logic lives here.
 - `packages/plugin` (`sf-exfil`, the npm package that gets published): oclif commands under the `exfil` topic. Commands are kept thin; they call into the engine.
-- `packages/ui`: placeholder for M2.
+- `packages/ui` (`@sf-exfil/ui`, private): React 19 + Vite 8 wizard with plain CSS.
+  - It imports engine **types only** (`import type`). The built bundle must contain no engine code (check with grep after `pnpm build`).
+  - Its pure logic (`selection.ts`, `wizard.ts`, `progress.ts`, `api.ts`) is tested in the unit project; `App.test.tsx` drives the wizard with a mocked API.
+- `@sf-exfil/engine/testing` is a source-only export (`FakeOrg`, `FakeTransport`, `NO_WAIT`) for other packages' tests. It never resolves in a build.
 - **Cross-package imports use the `source` export condition.** `tsconfig.base.json` sets `customConditions: ["source"]` and vitest resolves `source`, so typecheck and tests read the engine's `src/` directly without building it. `tsconfig.build.json` clears the condition, so builds use `dist/`. Every package `exports` entry must list `source` **first**, then `types` and `default`. Conditions are matched in order, so `types` first would make the typecheck read stale `dist`.
 - ESM everywhere (`"type": "module"`, NodeNext). Relative imports need a `.js` suffix.
 
@@ -134,7 +138,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 
 ## Status
-Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
+Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 screens, checked against `sfx-dev` in headless Chromium.
 - [x] M1.1 scaffold: monorepo, toolchain, CI matrix (manual-only `workflow_dispatch` while private; restore push/PR triggers when public), stub `exfil diag`
 - [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
 - [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
@@ -149,9 +153,26 @@ Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
 - [x] Seed script in `tools/seed-org` (Apex `SfxSeedData` / `SfxSeedCleanup`): refuses production and checks storage. A Developer Edition org's 5 MB caps it at about 70 accounts. `sfx-dev` is seeded with 50.
   - Leftover Trailhead validation rules in an org can block cleanup.
   - Notes need Setup > Notes Settings.
+- [x] M2 UI: `sf exfil ui`, the server, and the React wizard (org, data, options, destination, review, progress, report).
 - [ ] Still to do:
   - A custom object with compound, currency and time fields in the seed
   - Phase 0 auth and refresh spikes
+
+## Local UI server (packages/plugin/src/server)
+- `createApp(deps)` is a Fastify app with injectable dependencies (connect, listOrgs, login, openFolder, runExport), so tests use `FakeOrg` through `app.inject`. `sf exfil ui` wires in the real ones.
+- Security rules (do not weaken; `app.test.ts` covers each, and switching any off fails the tests):
+  - Listen on `127.0.0.1` only.
+  - The Host header must be `127.0.0.1:<port>` or `localhost:<port>`, for static files too.
+  - A foreign `Origin` is rejected.
+  - `/api/*` needs `Authorization: Bearer <token>`, compared in constant time.
+  - The token comes from the URL fragment, never a query string, and the SSE stream also uses the header (`fetch`, not `EventSource`).
+  - Strict CSP, so no inline scripts or `<style>` tags in the UI. React `style` props are fine.
+- `RunManager`: one run per session, a numbered event buffer for replay (`?after=` / `Last-Event-ID`), pause (aborts the run, leaving it paused) and resume (re-runs the same config, `forceFresh: false`). The password stays in memory only while the run could resume.
+- `planExport(cfg, deps)` (engine) is the Review screen's data, and `runExport` calls it. `checkBudget`'s verdict comes back as `budgetProblem`.
+- `listOrgs()` (engine/auth) maps `AuthInfo.listAllAuthorizations()` field by field. That call returns access tokens, and the test checks none leak.
+- Static files: `@fastify/static` registers the files that exist at startup. Client routes (no file extension) get `index.html`, and a missing asset is a 404. Rebuilding the UI means restarting the server.
+- The objects endpoint adds `exportable` (the engine's `isExportable`), because the browser can't import engine runtime code.
+- Visual check: `flatpak run org.chromium.Chromium --headless=new --remote-debugging-port=…`, driven over the DevTools protocol (Node 22 has `WebSocket`). Don't `pkill -f` a pattern that also appears in your own command line.
 
 ## Key facts learned (details in docs/spikes.md)
 - Native deps are ABI-independent (N-API prebuilds). Keep `onlyBuiltDependencies: []` in `pnpm-workspace.yaml`, because listing better-sqlite3 forces a failing node-gyp build.

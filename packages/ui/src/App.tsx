@@ -218,7 +218,7 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
           />
         ) : null}
         {step === 'review' && org && profile ? (
-          <ReviewStep api={api} org={org} profile={profile} starting={starting} startError={startError} onBack={() => setStep('destination')} onStart={(f) => void start(f)} />
+          <ReviewStep api={api} org={org} profile={profile} starting={starting} startError={startError} onBack={() => setStep('destination')} onEditOptions={() => setStep('options')} onStart={(f) => void start(f)} />
         ) : null}
         {step === 'progress' && run ? (
           <ProgressStep

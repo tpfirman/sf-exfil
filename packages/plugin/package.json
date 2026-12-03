@@ -30,7 +30,7 @@
     "topicSeparator": " ",
     "topics": {
       "exfil": {
-        "description": "Read-only export of Salesforce org data."
+        "description": "Read-only export of Salesforce org data (CLI and local web UI)."
       },
       "exfil:objects": {
         "description": "Inspect exportable objects in an org."
@@ -38,7 +38,7 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-ui.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
@@ -48,5 +48,8 @@
     "@salesforce/sf-plugins-core": "13.0.9",
     "@sf-exfil/engine": "workspace:*",
     "fastify": "5.12.8"
+  },
+  "devDependencies": {
+    "@sf-exfil/ui": "workspace:*"
   }
 }
