@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import { createApi, parseBlock } from './api.js';
+import { passwordProblem } from './components/DestinationStep.js';
+import { EMPTY_PROGRESS, reduceEvent, summarise } from './progress.js';
+import { presetNames, profileSelection, selectionFromProfile } from './selection.js';
+import type { OrgObject, StreamEvent } from './types.js';
+import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, parseTypes, toProfile } from './wizard.js';
+
+const obj = (name: string, over: Partial<OrgObject> = {}): OrgObject => ({
+  name,
+  label: name,
+  category: 'standard',
+  businessDefault: true,
+  bulkUnsupported: false,
+  exportable: true,
+  ...over,
+});
+
+const OBJECTS: OrgObject[] = [
+  obj('Account', { approxCount: 10 }),
+  obj('Contact'),
+  obj('Invoice__c', { category: 'custom' }),
+  obj('AccountShare', { category: 'system', businessDefault: false }),
+  obj('UserRecordAccess', { category: 'unsupported', businessDefault: false, exportable: false }),
+];
+
+describe('selection', () => {
+  it('applies presets the way the engine does', () => {
+    expect([...presetNames(OBJECTS, 'business')].sort()).toEqual(['Account', 'Contact', 'Invoice__c']);
+    expect([...presetNames(OBJECTS, 'everything')].sort()).toEqual(['Account', 'AccountShare', 'Contact', 'Invoice__c']);
+    expect(presetNames(OBJECTS, 'none').size).toBe(0);
+  });
+
+  it('resolves a profile: preset + objects − exclude, ignoring unknown and unexportable names', () => {
+    const s = selectionFromProfile(OBJECTS, { preset: 'business', objects: ['accountshare', 'UserRecordAccess', 'Ghost__c'], exclude: ['Contact'] });
+    expect([...s].sort()).toEqual(['Account', 'AccountShare', 'Invoice__c']);
+    expect([...selectionFromProfile(OBJECTS, { objects: ['Account'] })]).toEqual(['Account']);
+  });
+
+  it('writes the most compact profile and round-trips it', () => {
+    const almostBusiness = new Set(['Account', 'Invoice__c']);
+    expect(profileSelection(OBJECTS, almostBusiness)).toEqual({ preset: 'business', exclude: ['Contact'] });
+    expect(profileSelection(OBJECTS, new Set(['Account']))).toEqual({ preset: 'none', objects: ['Account'] });
+    expect(profileSelection(OBJECTS, presetNames(OBJECTS, 'everything'))).toEqual({ preset: 'everything' });
+    for (const s of [almostBusiness, new Set(['Account']), new Set(['AccountShare', 'Contact'])]) {
+      expect(selectionFromProfile(OBJECTS, profileSelection(OBJECTS, s))).toEqual(s);
+    }
+  });
+});
+
+describe('wizard ⇄ profile', () => {
+  it('maps every option and never includes a password', () => {
+    const p = toProfile(
+      'dev',
+      OBJECTS,
+      new Set(['Account']),
+      { ...DEFAULT_OPTIONS, includeDeleted: true, columnMode: 'text', safetyFloorPct: 30, files: { ...DEFAULT_OPTIONS.files, maxSizeMb: '1.5', includeTypes: 'pdf, .png pdf', excludeTypes: '' } },
+      { writer: 'csv-zip', outDir: ' ~/Backups ', baseName: '', encrypt: true },
+    );
+    expect(p).toEqual({
+      targetOrg: 'dev',
+      preset: 'none',
+      objects: ['Account'],
+      includeDeleted: true,
+      includeFormula: true,
+      columnMode: 'text',
+      writer: 'csv-zip',
+      outDir: '~/Backups',
+      encrypt: true,
+      safetyFloorPct: 30,
+      files: { enabled: true, latestOnly: true, attachments: true, maxSizeBytes: 1572864, includeTypes: ['PDF', 'PNG'] },
+    });
+    expect(JSON.stringify(p)).not.toMatch(/password/i);
+    const back = fromProfile(p);
+    expect(back.options.files.maxSizeMb).toBe('1.5');
+    expect(back.destination).toEqual({ writer: 'csv-zip', outDir: '~/Backups', baseName: '', encrypt: true });
+    expect(toProfile('dev', OBJECTS, new Set(['Account']), back.options, back.destination)).toEqual(p);
+  });
+
+  it('turns files off cleanly and parses type lists', () => {
+    expect(toProfile('dev', OBJECTS, new Set(['Account']), { ...DEFAULT_OPTIONS, files: { ...DEFAULT_OPTIONS.files, enabled: false } }, DEFAULT_DESTINATION).files).toEqual({ enabled: false });
+    expect(parseTypes(' .pdf;PNG,  zip pdf ')).toEqual(['PDF', 'PNG', 'ZIP']);
+  });
+
+  it('checks the encryption password', () => {
+    expect(passwordProblem(false, '', '')).toBeNull();
+    expect(passwordProblem(true, 'short', 'short')).toMatch(/8 characters/);
+    expect(passwordProblem(true, 'long enough', 'long enougH')).toMatch(/do not match/);
+    expect(passwordProblem(true, 'long enough', 'long enough')).toBeNull();
+  });
+});
+
+describe('progress model', () => {
+  it('folds the event stream into per-object rows', () => {
+    const events: StreamEvent[] = [
+      { type: 'state', state: 'running' },
+      { type: 'phase', phase: 'export' },
+      { type: 'plan', objects: 2, estimatedRecords: 30, budget: { apiCalls: 9, withOverhead: 12, bulkJobs: 0, breakdown: { describes: 1, rest: 2, bulk: 0, files: 0 } }, resumed: false },
+      { type: 'object', object: 'Account', status: 'started', api: 'rest' },
+      { type: 'progress', object: 'Account', rows: 10, expected: 20 },
+      { type: 'object', object: 'Account', status: 'done', api: 'rest', rows: 20 },
+      { type: 'object', object: 'Broken__c', status: 'failed', error: 'boom' },
+      { type: 'warning', message: 'careful' },
+      { type: 'warning', message: 'careful' },
+      { type: 'files', done: 1, total: 4, failed: 0 },
+      { type: 'paused', reason: 'Cancelled' },
+      { type: 'state', state: 'paused' },
+    ];
+    const m = events.reduce(reduceEvent, EMPTY_PROGRESS);
+    expect(m.objects).toEqual([
+      { name: 'Account', status: 'done', api: 'rest', rows: 20, expected: 20 },
+      { name: 'Broken__c', status: 'failed', rows: 0, error: 'boom' },
+    ]);
+    expect(m).toMatchObject({ state: 'paused', phase: 'export', warnings: ['careful'], pausedReason: 'Cancelled', files: { done: 1, total: 4 } });
+    expect(summarise(m)).toEqual({ done: 1, failed: 1, running: 0, rows: 20 });
+    expect(reduceEvent(m, { type: 'state', state: 'running' }).pausedReason).toBeNull();
+  });
+});
+
+describe('api client', () => {
+  it('parses SSE blocks', () => {
+    const got: Array<[number, StreamEvent]> = [];
+    parseBlock('id: 7\ndata: {"type":"state","state":"running"}', (s, e) => got.push([s, e]));
+    parseBlock(': ping', (s, e) => got.push([s, e]));
+    expect(got).toEqual([[7, { type: 'state', state: 'running' }]]);
+  });
+
+  it('sends the token as a header, never in the URL, and surfaces server errors', async () => {
+    const seen: Array<{ url: string; auth: string | null }> = [];
+    const fake = (async (url: string, init?: RequestInit) => {
+      seen.push({ url, auth: new Headers(init?.headers).get('authorization') });
+      if (url.includes('/plan')) return new Response(JSON.stringify({ error: 'Invalid profile', kind: 'bad-request' }), { status: 400 });
+      if (url.includes('/events')) {
+        const body = new ReadableStream({
+          start(c) {
+            const enc = new TextEncoder();
+            c.enqueue(enc.encode('id: 1\ndata: {"type":"state","sta'));
+            c.enqueue(enc.encode('te":"running"}\n\n: ping\n\nid: 2\ndata: {"type":"state","state":"complete"}\n\n'));
+            c.close();
+          },
+        });
+        return new Response(body, { status: 200 });
+      }
+      return new Response(JSON.stringify({ orgs: [] }), { status: 200 });
+    }) as typeof fetch;
+    const api = createApi('SECRET', fake);
+    await api.orgs();
+    await expect(api.plan('dev', {})).rejects.toMatchObject({ message: 'Invalid profile', status: 400, kind: 'bad-request' });
+    const events: number[] = [];
+    await api.events(0, (seq) => events.push(seq));
+    expect(events).toEqual([1, 2]);
+    expect(seen.every((s) => s.auth === 'Bearer SECRET' && !s.url.includes('SECRET'))).toBe(true);
+  });
+});
