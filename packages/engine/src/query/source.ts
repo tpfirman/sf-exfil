@@ -7,7 +7,8 @@ export type RecordBatch = { columns: string[]; rows: Cell[][] };
 
 /** Where to resume reading an object. Only emitted at boundaries where resuming is safe. */
 export type Checkpoint =
-  | { kind: 'rest'; lastId: string }
+  /** `unordered`: the object can't be sorted by Id, so there is no resumable position (restart it). */
+  | { kind: 'rest'; lastId: string; unordered?: true }
   | { kind: 'bulk'; jobId: string; /** Locator of the NEXT page; null when finished. */ nextLocator: string | null };
 
 export type SourceItem = { batch: RecordBatch; checkpoint: Checkpoint; done: boolean };

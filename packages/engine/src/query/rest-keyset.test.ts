@@ -10,18 +10,23 @@ const FIELDS = [f('Id', 'id'), f('Name'), f('Amount', 'currency'), f('Active', '
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `001${String(i).padStart(15, '0')}`);
 
 /** Fake org: serves keyset pages from a sorted list of ids, splitting into REST batches of 3. */
-function fakeOrg(all: string[]) {
+function fakeOrg(all: string[], opts: { unsortable?: boolean; error?: string } = {}) {
   const t = new FakeTransport();
   const queries: string[] = [];
   const pageOf = (soql: string) => {
     const after = /Id > '([^']+)'/.exec(soql)?.[1];
-    const limit = Number(/LIMIT (\d+)/.exec(soql)?.[1]);
+    const m = /LIMIT (\d+)/.exec(soql);
+    const limit = m ? Number(m[1]) : Infinity;
     return all.filter((id) => !after || id > after).slice(0, limit);
   };
   const rec = (id: string) => ({ attributes: { type: 'X' }, Id: id, Name: `n${id.slice(-2)}`, Amount: 1.5, Active: true, When: '2024-01-02T03:04:05.000+0000' });
   t.on('GET', /\/(query|queryAll)\?q=(.*)$/, (_req, m) => {
     const soql = decodeURIComponent(m[2] ?? '');
     queries.push(soql);
+    if (opts.error) return json([{ errorCode: 'MALFORMED_QUERY', message: opts.error }], 400);
+    if (opts.unsortable && soql.includes('ORDER BY')) {
+      return json([{ errorCode: 'MALFORMED_QUERY', message: 'X: column Id is not supported in ORDER BY clause' }], 400);
+    }
     const page = pageOf(soql);
     const first = page.slice(0, 3);
     return json({ totalSize: page.length, done: page.length <= 3, records: first.map(rec), nextRecordsUrl: page.length > 3 ? `/services/data/v62.0/query/01g-${queries.length}-3` : undefined });
@@ -75,6 +80,20 @@ describe('readRestKeyset', () => {
     const items = await collect(readRestKeyset(conn, { object: 'X', fields: FIELDS }));
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ done: true, batch: { rows: [] } });
+  });
+
+  it('falls back to an unordered query when the object cannot be sorted by Id', async () => {
+    const { conn, queries } = fakeOrg(ids(7), { unsortable: true });
+    const items = await collect(readRestKeyset(conn, { object: 'X', fields: FIELDS, pageSize: 5, where: "Name != 'z'" }));
+    expect(items.flatMap((i) => i.batch.rows.map((r) => r[0]))).toEqual(ids(7));
+    expect(queries[1]).toBe("SELECT Id, Name, Amount, Active, When FROM X WHERE Name != 'z'");
+    expect(items.at(-1)?.done).toBe(true);
+    expect(items.every((i) => i.checkpoint.kind === 'rest' && i.checkpoint.unordered)).toBe(true);
+  });
+
+  it('does not hide other query errors', async () => {
+    const { conn } = fakeOrg(ids(2), { error: 'No such column' });
+    await expect(collect(readRestKeyset(conn, { object: 'X', fields: FIELDS }))).rejects.toThrow(/No such column/);
   });
 
   it('uses queryAll when including deleted records', async () => {

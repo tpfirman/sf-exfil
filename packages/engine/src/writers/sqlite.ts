@@ -11,6 +11,7 @@ import {
   type MetaTable,
   type ObjectSchema,
   type ObjectSink,
+  rowKey,
   type Writer,
   type WriterContext,
   type WriterFactory,
@@ -63,7 +64,7 @@ class SqliteSink implements ObjectSink {
     const o = this.schema.object;
     const defs = this.schema.fields.map((f) => {
       const t = logicalType(f, this.ctx.columnMode);
-      return `${quoteIdent(f.name)} ${sqlite.type(t)}${f.name === 'Id' ? ' PRIMARY KEY' : ''}`;
+      return `${quoteIdent(f.name)} ${sqlite.type(t)}${f.name === rowKey(this.schema) ? ' PRIMARY KEY' : ''}`;
     });
     const casts = this.schema.fields.map((f) => sqlite.cast(f.name, logicalType(f, this.ctx.columnMode)));
     let rows = 0;
@@ -118,7 +119,7 @@ export class SqliteWriter implements Writer {
   public async beginObject(schema: ObjectSchema, opts: BeginOptions = {}): Promise<ObjectSink> {
     const db = this.#conn;
     const stage = quoteIdent(stageName(schema.object));
-    const cols = schema.fields.map((f) => `${quoteIdent(f.name)} TEXT${f.name === 'Id' ? ' PRIMARY KEY' : ''}`);
+    const cols = schema.fields.map((f) => `${quoteIdent(f.name)} TEXT${f.name === rowKey(schema) ? ' PRIMARY KEY' : ''}`);
     if (opts.afterPage === undefined) db.exec(`DROP TABLE IF EXISTS ${stage}`);
     db.exec(`CREATE TABLE IF NOT EXISTS ${stage} ("_page" INTEGER NOT NULL, ${cols.join(', ')})`);
     if (opts.afterPage !== undefined) db.prepare(`DELETE FROM ${stage} WHERE "_page" > ?`).run(opts.afterPage);
@@ -143,6 +144,9 @@ export class SqliteWriter implements Writer {
     );
     db.prepare(`INSERT OR REPLACE INTO "_manifest" VALUES (?, ?)`).run(r.runId, JSON.stringify(input.manifest));
     db.pragma('wal_checkpoint(TRUNCATE)');
+    // WAL speeds up the export, but a finished backup should be one self-contained file: in WAL mode
+    // every later reader would create -wal/-shm side files next to it.
+    db.pragma('journal_mode = DELETE');
     db.close();
     this.#db = undefined;
     const outputs = [this.outputPath];

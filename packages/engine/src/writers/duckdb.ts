@@ -10,6 +10,7 @@ import {
   type MetaTable,
   type ObjectSchema,
   type ObjectSink,
+  rowKey,
   type Writer,
   type WriterContext,
   type WriterFactory,
@@ -77,10 +78,12 @@ class DuckSink implements ObjectSink {
       try {
         await this.conn.run(`DROP TABLE IF EXISTS ${quoteIdent(newName(o))}`);
         await this.conn.run(`CREATE TABLE ${quoteIdent(newName(o))} (${defs.join(', ')})`);
-        // Deduplicate by Id, keeping the most recently written copy (pages can be replayed on resume).
+        // Deduplicate by the row key, keeping the most recently written copy (pages can be replayed on
+        // resume). Objects without a unique key are copied as they are.
+        const key = rowKey(this.schema);
         await this.conn.run(
-          `INSERT INTO ${quoteIdent(newName(o))} SELECT ${casts.join(', ')} FROM ${stage} ` +
-            `QUALIFY row_number() OVER (PARTITION BY "Id" ORDER BY "_page" DESC, "_seq" DESC) = 1`,
+          `INSERT INTO ${quoteIdent(newName(o))} SELECT ${casts.join(', ')} FROM ${stage}` +
+            (key ? ` QUALIFY row_number() OVER (PARTITION BY ${quoteIdent(key)} ORDER BY "_page" DESC, "_seq" DESC) = 1` : ''),
         );
         await this.conn.run(`DROP TABLE IF EXISTS ${quoteIdent(o)}`);
         await this.conn.run(`ALTER TABLE ${quoteIdent(newName(o))} RENAME TO ${quoteIdent(o)}`);

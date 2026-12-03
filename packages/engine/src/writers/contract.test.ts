@@ -92,6 +92,10 @@ describe.each(ids)('writer contract: %s', (id) => {
     expect(t.columns.map((c) => c.name)).toEqual(COLS);
     const rel = await readTable(w, id, '_relationships');
     expect(rel.rows[0]).toMatchObject({ child_object: 'Account', parent_object: 'User' });
+     if (id === 'sqlite') {
+      // A finished backup is one file: WAL mode would make every reader create -wal/-shm files.
+      expect((await readFile(w.outputPath)).subarray(18, 20)).toEqual(Buffer.from([1, 1]));
+    }
   });
 
   it('reorders columns to the schema and preserves nulls and awkward text', async () => {
@@ -128,6 +132,20 @@ describe.each(ids)('writer contract: %s', (id) => {
     await w2.close({ manifest: {}, run: run(5) });
     const t = await readTable(w2, id, 'Account');
     expect(t.rows.map((r) => r['Id'])).toEqual([1, 2, 3, 4, 5].map((n) => row(n)[0]));
+  });
+
+  it('keeps rows that share an Id when the schema has no row key', async () => {
+    const w = factory.create(ctx());
+    await w.open();
+    // Setup objects like ApexPageInfo give every row the placeholder Id 000000000000000AAA.
+    const s = await w.beginObject({ ...schema, key: null });
+    const placeholder = (n: number) => ['000000000000000AAA', ...row(n).slice(1)];
+    await s.writePage({ columns: COLS, rows: [placeholder(1), placeholder(2)] });
+    await s.writePage({ columns: COLS, rows: [placeholder(3)] });
+    expect(await s.commit()).toEqual({ rows: 3 });
+    await w.close({ manifest: {}, run: run(3) });
+    const t = await readTable(w, id, 'Account');
+    expect(t.rows.map((r) => r['Name']).sort()).toEqual(['Acme 1', 'Acme 2', 'Acme 3']);
   });
 
   it('abort discards staged data and leaves previous output intact', async () => {

@@ -1,15 +1,12 @@
 {
   "$comment": "Special-case registry for discovery. Data, not code: tune entries as real orgs reveal quirks. Every list is matched on the exact API name unless noted. The runner also records a query that fails at runtime with an 'Implementation restriction' as a per-object failure, so a missing entry degrades to a clear error rather than a crash.",
-
   "requiredFilters": {
     "$comment": "Objects that can only be queried with a WHERE clause. The value is appended as the WHERE clause.",
     "KnowledgeArticleVersion": "PublishStatus = 'Online'"
   },
-
   "requiredFilterSuffixes": {
     "__kav": "PublishStatus = 'Online'"
   },
-
   "filesPipeline": {
     "$comment": "Handled by the files pipeline. Their metadata rows are still exported; binaries are downloaded separately.",
     "ContentVersion": "Binary downloaded via VersionData (latest version by default)",
@@ -17,7 +14,6 @@
     "ContentDocumentLink": "Requires a filter: queried per parent in LinkedEntityId batches",
     "ContentNote": "Exported as ContentVersion (FileType = SNOTE) plus note rows"
   },
-
   "unsupported": {
     "$comment": "Queryable in describe but unusable for a bulk export (need a per-record or per-user filter, or are virtual).",
     "UserRecordAccess": "Requires UserId and RecordId filters",
@@ -48,9 +44,24 @@
     "OutgoingEmail": "Virtual",
     "OutgoingEmailRelation": "Virtual",
     "AggregateResult": "Not a real object",
-    "Name": "Polymorphic lookup helper"
+    "Name": "Polymorphic lookup helper",
+    "ContentFolderMember": "Requires a single Id, ChildRecordId or ParentContentFolderId filter",
+    "ContentVersionRenditionContent": "Requires a ContentVersionId filter",
+    "FlowTestView": "Requires a FlowDefinitionViewId filter",
+    "IdeaComment": "Requires an IdeaId or CommunityId filter",
+    "RelatedListColumnDefinition": "Requires a RelatedListDefinitionId filter",
+    "RelatedListDefinition": "Requires a ParentEntityDefinitionId filter",
+    "SiteDetail": "Requires a DurableId filter",
+    "UserSharedFeature": "Requires a Feature Name filter",
+    "DatacloudDandBCompany": "Data.com: requires search criteria",
+    "DatacloudCompany": "Data.com: needs a Data.com licence",
+    "DatacloudContact": "Data.com: needs a Data.com licence"
   },
-
+  "countUnreliable": {
+    "$comment": "Objects where Salesforce's COUNT() disagrees with what SELECT returns, so expected and exported differ even in a quiet org. The note goes in the manifest.",
+    "DeleteEvent": "COUNT() includes recycle bin items a query can't return (e.g. other users' deletions)",
+    "RecordType": "COUNT() includes record types a query doesn't return to this user"
+  },
   "bulkUnsupported": [
     "CaseStatus",
     "ContractStatus",
@@ -67,9 +78,10 @@
     "TaskPriority",
     "UserRecordAccess"
   ],
-
-  "bulkUnsupportedSuffixes": ["Feed", "__kav"],
-
+  "bulkUnsupportedSuffixes": [
+    "Feed",
+    "__kav"
+  ],
   "systemSuffixes": [
     "Share",
     "Feed",
@@ -84,9 +96,9 @@
     "__Share",
     "__Feed",
     "__ChangeEvent",
-    "__Tag"
+    "__Tag",
+    "EventStore"
   ],
-
   "historyNotBusiness": [
     "LoginHistory",
     "VerificationHistory",
@@ -94,7 +106,6 @@
     "SetupAuditTrail",
     "KnowledgeArticleVersionHistory"
   ],
-
   "systemObjects": [
     "ActiveFeatureLicenseMetric",
     "ActivePermSetLicenseMetric",
@@ -110,6 +121,7 @@
     "ApexTestRunResult",
     "ApexTestSuite",
     "ApexTrigger",
+    "ApiEvent",
     "AssignmentRule",
     "AsyncApexJob",
     "AuraDefinition",
@@ -137,6 +149,8 @@
     "DuplicateRule",
     "EmailServicesAddress",
     "EmailServicesFunction",
+    "EmbeddedServiceDetail",
+    "EmbeddedServiceLabel",
     "EntityDefinition",
     "EscalationRule",
     "EventLogFile",
@@ -148,12 +162,21 @@
     "FlowDefinitionView",
     "FlowInterview",
     "Folder",
+    "FormulaFunction",
+    "FormulaFunctionAllowedType",
+    "FormulaFunctionCategory",
+    "IdentityVerificationEvent",
     "InstalledMobileApp",
     "LightningComponentBundle",
+    "LightningUriEvent",
     "ListView",
     "ListViewChart",
+    "ListViewEvent",
+    "LoginAsEvent",
+    "LoginEvent",
     "LoginGeo",
     "LoginIp",
+    "LogoutEvent",
     "MatchingRule",
     "MatchingRuleItem",
     "NamedCredential",
@@ -176,12 +199,14 @@
     "Publisher",
     "RecentlyViewed",
     "Report",
+    "ReportEvent",
     "SamlSsoConfig",
     "SetupEntityAccess",
     "Site",
     "StaticResource",
     "TabDefinition",
     "TenantUsageEntitlement",
+    "UriEvent",
     "UserAppInfo",
     "UserAppMenuItem",
     "UserLicense",

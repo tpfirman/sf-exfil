@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { GLOBAL } from '../test/fixtures/global.js';
-import { classifyAll, namespaceOf } from './classify.js';
+import { GLOBAL, g } from '../test/fixtures/global.js';
+import { classifyAll, classifyObject, namespaceOf } from './classify.js';
 import { selectPreset } from './discover.js';
 
 const byName = Object.fromEntries(classifyAll(GLOBAL).map((o) => [o.name, o]));
@@ -79,6 +79,18 @@ describe('selectPreset', () => {
       expect(sel).not.toContain(n);
     }
   });
+  // Found by a full export of a real Developer Edition org.
+  it.each([
+    ['LoginEvent', 'system'],
+    ['FileEventStore', 'system'],
+    ['FormulaFunction', 'system'],
+    ['FlowTestView', 'unsupported'],
+    ['DatacloudCompany', 'unsupported'],
+    ['IdeaComment', 'unsupported'],
+  ])('real-org finding: %s is %s and not business data', (name, category) => {
+    expect(classifyObject(g(name))).toMatchObject({ category, businessDefault: false });
+  });
+
   it('everything adds system objects but still not unsupported ones', () => {
     const sel = selectPreset(all, 'everything');
     expect(sel).toContain('AccountShare');
