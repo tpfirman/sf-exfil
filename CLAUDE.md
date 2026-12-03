@@ -125,7 +125,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 
 ## Status
 Plan: Phase 0 + M1 (engine and CLI). M2 (UI) comes later.
-- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (unverified until pushed), stub `exfil diag`
+- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (manual-only `workflow_dispatch` while private; restore push/PR triggers when public), stub `exfil diag`
 - [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
 - [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
 - [x] Discovery, field filter, limits (`engine/src/discovery`, `fields`, `limits`)

@@ -1,9 +1,9 @@
 name: ci
 
+# Manual-only while the repo is private: hosted runners use paid minutes
+# (macOS at 10x). Restore the push/pull_request triggers once it's public.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
