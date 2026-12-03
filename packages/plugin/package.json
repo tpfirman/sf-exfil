@@ -42,9 +42,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@fastify/static": "10.1.11",
     "@oclif/core": "5.1.12",
     "@salesforce/core": "9.4.6",
     "@salesforce/sf-plugins-core": "13.0.9",
-    "@sf-exfil/engine": "workspace:*"
+    "@sf-exfil/engine": "workspace:*",
+    "fastify": "5.12.8"
   }
 }

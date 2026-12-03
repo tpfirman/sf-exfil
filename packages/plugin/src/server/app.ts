@@ -1,0 +1,291 @@
+import { existsSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import fastifyStatic from '@fastify/static';
+import {
+  ApiLimitError,
+  AuthError,
+  checkPermissions,
+  createFilesStage,
+  discover,
+  type FilesStage,
+  type OrgInfo,
+  type OrgSummary,
+  parseProfile,
+  planExport,
+  type Profile,
+  readLimits,
+  resolveProfile,
+  type RunConfig,
+  type RunDeps,
+  runExport,
+  type SafeConnection,
+  SfExfilError,
+} from '@sf-exfil/engine';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { collectDiag, formatDiag } from '../shared/diag.js';
+import {
+  BadRequestError,
+  deleteProfile,
+  listDirs,
+  listProfiles,
+  makeDir,
+  NotFoundError,
+  readProfile,
+  writeProfile,
+} from './local-fs.js';
+import { RunConflictError, RunManager, type RunManagerDeps, RunStateError } from './run-manager.js';
+import { registerSecurity } from './security.js';
+
+export type Connected = { conn: SafeConnection; info: OrgInfo };
+
+export type ServerDeps = {
+  token: string;
+  /** The listening port (Host/Origin checks). */
+  port: () => number;
+  toolVersion: string;
+  sfCli: string;
+  home: string;
+  profilesDir: string;
+  /** Built UI to serve; omitted in API-only tests. */
+  uiDir?: string;
+  cacheDir?: string;
+  listOrgs: () => Promise<OrgSummary[]>;
+  connect: (org: string) => Promise<Connected>;
+  /** Run `sf org login web` and resolve once the user has logged in. */
+  login: (alias: string, instanceUrl?: string) => Promise<void>;
+  openFolder: (dir: string) => Promise<void>;
+  runExport?: RunManagerDeps['runExport'];
+  files?: () => FilesStage;
+  tuning?: RunDeps['tuning'];
+  now?: () => Date;
+};
+
+const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
+
+function requireString(v: unknown, what: string): string {
+  if (typeof v !== 'string' || v.trim() === '') throw new BadRequestError(`${what} is required.`);
+  return v;
+}
+
+export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunManager } {
+  const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+  registerSecurity(app, { token: deps.token, port: deps.port });
+
+  const runs = new RunManager({
+    runExport: deps.runExport ?? runExport,
+    files: deps.files ?? (() => createFilesStage()),
+    toolVersion: deps.toolVersion,
+    ...(deps.cacheDir ? { cacheDir: deps.cacheDir } : {}),
+    ...(deps.tuning ? { tuning: deps.tuning } : {}),
+  });
+
+  // One connection per org for the session; dropped when its login turns out to be broken.
+  const connections = new Map<string, Promise<Connected>>();
+  const connect = async (org: string): Promise<Connected> => {
+    let c = connections.get(org);
+    if (!c) {
+      c = deps.connect(org);
+      connections.set(org, c);
+    }
+    try {
+      return await c;
+    } catch (e) {
+      connections.delete(org);
+      throw e;
+    }
+  };
+  const withConn = async <T>(org: string, fn: (c: Connected) => Promise<T>): Promise<T> => {
+    const c = await connect(org);
+    try {
+      return await fn(c);
+    } catch (e) {
+      if (e instanceof AuthError) connections.delete(org);
+      throw e;
+    }
+  };
+
+  const today = () => (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
+  const toConfig = (org: string, profile: unknown): RunConfig => {
+    const p: Profile = parseProfile(profile ?? {});
+    return resolveProfile({ ...p, files: p.files ?? { enabled: true } }, { alias: org, date: today() });
+  };
+
+  app.setErrorHandler((err: unknown, _req, reply) => {
+    const e = err as Error & { statusCode?: number; validation?: unknown };
+    if (e instanceof RunConflictError || e instanceof RunStateError) return reply.code(409).send({ error: e.message, kind: 'conflict' });
+    if (e instanceof NotFoundError) return reply.code(404).send({ error: e.message, kind: 'not-found' });
+    if (e instanceof AuthError) return reply.code(400).send({ error: e.message, kind: 'auth' });
+    if (e instanceof ApiLimitError) return reply.code(400).send({ error: e.message, kind: 'limit' });
+    if (e instanceof BadRequestError || e instanceof SfExfilError) return reply.code(400).send({ error: e.message, kind: 'bad-request' });
+    if (e.statusCode && e.statusCode >= 400 && e.statusCode < 500) return reply.code(e.statusCode).send({ error: e.message, kind: 'bad-request' });
+    return reply.code(500).send({ error: `Unexpected error (${e.name}). Run "sf exfil diag" for details.`, kind: 'internal' });
+  });
+
+  // ── Session & orgs ──────────────────────────────────────────────────────────
+  app.get('/api/session', async () => ({ version: deps.toolVersion, sfCli: deps.sfCli, platform: process.platform }));
+
+  app.get('/api/orgs', async () => ({ orgs: await deps.listOrgs() }));
+
+  app.post('/api/orgs/login', async (req) => {
+    const body = (req.body ?? {}) as { alias?: unknown; instanceUrl?: unknown };
+    const alias = requireString(body.alias, 'An alias');
+    if (!ALIAS.test(alias)) throw new BadRequestError('Use an alias of letters, numbers, dots, dashes and underscores.');
+    let instanceUrl: string | undefined;
+    if (body.instanceUrl !== undefined && body.instanceUrl !== '') {
+      const u = new URL(requireString(body.instanceUrl, 'The login URL'));
+      if (u.protocol !== 'https:') throw new BadRequestError('The login URL must start with https://');
+      instanceUrl = u.origin;
+    }
+    await deps.login(alias, instanceUrl);
+    connections.delete(alias);
+    return { orgs: await deps.listOrgs() };
+  });
+
+  app.get('/api/orgs/:org/overview', async (req) => {
+    const { org } = req.params as { org: string };
+    return withConn(org, async ({ conn, info }) => {
+      const [permissions, limits] = await Promise.all([checkPermissions(conn), readLimits(conn)]);
+      return {
+        org: info,
+        permissions,
+        limits: {
+          apiRequests: limits.DailyApiRequests ?? null,
+          bulkJobs: limits.DailyBulkV2QueryJobs ?? null,
+        },
+      };
+    });
+  });
+
+  app.get('/api/orgs/:org/objects', async (req) => {
+    const { org } = req.params as { org: string };
+    return withConn(org, async ({ conn }) => ({ objects: await discover(conn) }));
+  });
+
+  /** Default output folder and file name for an org and writer (what resolveProfile would pick). */
+  app.get('/api/defaults', async (req) => {
+    const q = req.query as { org?: string; writer?: string };
+    const cfg = toConfig(requireString(q.org, 'org'), q.writer ? { writer: q.writer } : {});
+    return { outDir: cfg.outDir, baseName: cfg.baseName, writer: cfg.writer };
+  });
+
+  // ── Plan & run ──────────────────────────────────────────────────────────────
+  app.post('/api/plan', async (req) => {
+    const body = (req.body ?? {}) as { org?: unknown; profile?: unknown };
+    const org = requireString(body.org, 'org');
+    const cfg = toConfig(org, body.profile);
+    return withConn(org, async ({ conn, info }) => {
+      const p = await planExport(cfg, { conn, org: info, ...(deps.cacheDir ? { cacheDir: deps.cacheDir } : {}), ...(deps.tuning ? { tuning: deps.tuning } : {}) });
+      return {
+        config: cfg,
+        objects: p.plans.map((x) => ({
+          name: x.object,
+          api: x.api,
+          reason: x.reason,
+          estimatedRecords: x.estimatedRecords ?? null,
+          fields: x.fields.length,
+          skippedFields: x.skipped.length,
+        })),
+        notExported: p.notExported,
+        budget: p.budget,
+        warnings: p.warnings,
+        budgetProblem: p.budgetProblem ?? null,
+        permissions: p.perms ?? null,
+        apiRequests: p.limits.DailyApiRequests ?? null,
+      };
+    });
+  });
+
+  app.post('/api/runs', async (req, reply) => {
+    const body = (req.body ?? {}) as { org?: unknown; profile?: unknown; password?: unknown; fresh?: unknown };
+    const org = requireString(body.org, 'org');
+    const cfg = toConfig(org, body.profile);
+    let password: string | undefined;
+    if (cfg.encrypt) {
+      password = typeof body.password === 'string' ? body.password : '';
+      if (password.length < 8) throw new BadRequestError('Use an encryption password of at least 8 characters.');
+    }
+    if (runs.active) throw new RunConflictError();
+    const { conn, info } = await connect(org);
+    const snap = runs.start({ org, conn, info, config: cfg, ...(password ? { password } : {}), fresh: body.fresh === true });
+    return reply.code(202).send({ run: snap });
+  });
+
+  app.get('/api/runs/current', async () => ({ run: runs.snapshot() ?? null }));
+  app.post('/api/runs/current/pause', async () => ({ run: runs.pause() }));
+  app.post('/api/runs/current/resume', async () => ({ run: runs.resume() }));
+
+  /** Server-sent events: replays events after `after` (or Last-Event-ID), then streams until the run stops. */
+  app.get('/api/runs/current/events', (req, reply) => {
+    const q = req.query as { after?: string };
+    const after = Number(q.after ?? req.headers['last-event-id'] ?? 0) || 0;
+    reply.hijack();
+    const res = reply.raw;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    const send = (e: { seq: number; event: unknown }) => res.write(`id: ${e.seq}\ndata: ${JSON.stringify(e.event)}\n\n`);
+    for (const e of runs.eventsAfter(after)) send(e);
+    if (!runs.active) {
+      res.end();
+      return;
+    }
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), 15_000);
+    const stop = () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
+    const unsubscribe = runs.subscribe((e) => {
+      send(e);
+      if (e.event.type === 'state' && e.event.state !== 'running' && e.event.state !== 'pausing') {
+        stop();
+        res.end();
+      }
+    });
+    req.raw.on('close', stop);
+  });
+
+  // ── Profiles ────────────────────────────────────────────────────────────────
+  app.get('/api/profiles', async () => ({ profiles: await listProfiles(deps.profilesDir) }));
+  app.get('/api/profiles/:name', async (req) => ({ profile: await readProfile(deps.profilesDir, (req.params as { name: string }).name) }));
+  app.put('/api/profiles/:name', async (req) => ({
+    profile: await writeProfile(deps.profilesDir, (req.params as { name: string }).name, (req.body as { profile?: unknown } | undefined)?.profile),
+  }));
+  app.delete('/api/profiles/:name', async (req) => {
+    await deleteProfile(deps.profilesDir, (req.params as { name: string }).name);
+    return { ok: true };
+  });
+
+  // ── Local folders ───────────────────────────────────────────────────────────
+  app.get('/api/fs/list', async (req) => listDirs((req.query as { path?: string }).path, deps.home));
+  app.post('/api/fs/mkdir', async (req) => {
+    const body = (req.body ?? {}) as { parent?: unknown; name?: unknown };
+    return { path: await makeDir(requireString(body.parent, 'parent'), requireString(body.name, 'name'), deps.home) };
+  });
+  app.post('/api/open-folder', async (req) => {
+    const dir = path.resolve(requireString((req.body as { path?: unknown } | undefined)?.path, 'path'));
+    const s = await stat(dir).catch(() => undefined);
+    if (!s?.isDirectory()) throw new NotFoundError('That folder does not exist.');
+    await deps.openFolder(dir);
+    return { ok: true };
+  });
+
+  app.get('/api/diag', async () => {
+    const result = await collectDiag(deps.sfCli);
+    return { result, text: formatDiag(result).join('\n') };
+  });
+
+  // ── Static UI ───────────────────────────────────────────────────────────────
+  if (deps.uiDir && existsSync(path.join(deps.uiDir, 'index.html'))) {
+    void app.register(fastifyStatic, { root: deps.uiDir, index: ['index.html'], wildcard: false });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+      return reply.code(404).send({ error: 'Not found.', kind: 'not-found' });
+    });
+  }
+
+  return { app, runs };
+}

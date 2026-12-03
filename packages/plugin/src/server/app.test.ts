@@ -1,0 +1,223 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { type OrgInfo, type RunConfig, type RunDeps, type RunResult, SafeConnection } from '@sf-exfil/engine';
+import { FakeOrg, fields, makeRecords, NO_WAIT } from '@sf-exfil/engine/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, type ServerDeps } from './app.js';
+
+const TOKEN = 'test-token-0123456789';
+const PORT = 4317;
+const HOST = `127.0.0.1:${PORT}`;
+const ORG: OrgInfo = { orgId: '00D000000000000AAA', username: 'user@example.com', instanceUrl: 'https://example.my.salesforce.com', apiVersion: '62.0', isSandbox: false };
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'sfx-ui-'));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+function fakeOrg(): FakeOrg {
+  const o = new FakeOrg();
+  o.api = { used: 0, max: 1_000_000 };
+  o.add({ describe: { name: 'Account', label: 'Account', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Name', 'string']) }, records: makeRecords('001', 3, (i) => ({ Name: `Acme ${i}` })) });
+  o.add({ describe: { name: 'Contact', label: 'Contact', custom: false, queryable: true, fields: fields(['Id', 'id'], ['LastName', 'string']) }, records: makeRecords('003', 2, (i) => ({ LastName: `Smith ${i}` })) });
+  return o;
+}
+
+function setup(over: Partial<ServerDeps> = {}) {
+  const o = fakeOrg();
+  const login = vi.fn(async () => {});
+  const openFolder = vi.fn(async () => {});
+  const deps: ServerDeps = {
+    token: TOKEN,
+    port: () => PORT,
+    toolVersion: '0.0.0-test',
+    sfCli: '@salesforce/cli@0.0.0',
+    home: dir,
+    profilesDir: path.join(dir, '.sf-exfil', 'profiles'),
+    cacheDir: path.join(dir, 'cache'),
+    listOrgs: async () => [{ label: 'dev', aliases: ['dev'], username: 'user@example.com', orgId: ORG.orgId, kind: 'org', isDefault: true, expired: false }],
+    connect: async () => ({ conn: new SafeConnection(o.transport, { apiVersion: '62.0', retry: NO_WAIT }), info: ORG }),
+    login,
+    openFolder,
+    files: () => async () => ({ count: 0, downloaded: 0, failed: 0, skipped: 0, totalBytes: 0, checksumMatches: 0, checksumMismatches: 0, failures: [] }),
+    tuning: { sleep: async () => {} },
+    ...over,
+  };
+  const { app, runs } = createApp(deps);
+  const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
+    app.inject({ method, url, headers: { host: HOST, authorization: `Bearer ${TOKEN}`, ...headers }, ...(payload !== undefined ? { payload: payload as object } : {}) });
+  return { app, runs, call, o, login, openFolder };
+}
+
+const profile = (over: Record<string, unknown> = {}) => ({ objects: ['Account', 'Contact'], preset: 'none', writer: 'sqlite', outDir: path.join(dir, 'out'), ...over });
+
+describe('local server security', () => {
+  it('requires the session token on /api', async () => {
+    const { app } = setup();
+    expect((await app.inject({ url: '/api/session', headers: { host: HOST } })).statusCode).toBe(401);
+    expect((await app.inject({ url: '/api/session', headers: { host: HOST, authorization: 'Bearer wrong' } })).statusCode).toBe(401);
+    expect((await app.inject({ url: '/api/session', headers: { host: HOST, authorization: `Bearer ${TOKEN}x` } })).statusCode).toBe(401);
+  });
+
+  it('rejects other Host headers (DNS rebinding) even with the token', async () => {
+    const { call } = setup();
+    for (const host of ['evil.example.com', `127.0.0.1:${PORT + 1}`, 'localhost', `0.0.0.0:${PORT}`]) {
+      expect((await call('GET', '/api/session', undefined, { host })).statusCode).toBe(403);
+    }
+    expect((await call('GET', '/api/session', undefined, { host: `localhost:${PORT}` })).statusCode).toBe(200);
+  });
+
+  it('rejects cross-site requests by Origin', async () => {
+    const { call } = setup();
+    expect((await call('POST', '/api/runs/current/pause', {}, { origin: 'https://evil.example.com' })).statusCode).toBe(403);
+    expect((await call('GET', '/api/session', undefined, { origin: `http://${HOST}` })).statusCode).toBe(200);
+  });
+
+  it('sends strict security headers', async () => {
+    const r = await setup().call('GET', '/api/session');
+    expect(r.headers['content-security-policy']).toContain("default-src 'self'");
+    expect(r.headers['x-frame-options']).toBe('DENY');
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.headers['access-control-allow-origin']).toBeUndefined();
+  });
+});
+
+describe('orgs, objects and plan', () => {
+  it('lists orgs and validates login requests before spawning anything', async () => {
+    const { call, login } = setup();
+    expect((await call('GET', '/api/orgs')).json().orgs[0]).toMatchObject({ label: 'dev', isDefault: true });
+    expect((await call('POST', '/api/orgs/login', { alias: 'bad alias; rm -rf' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/orgs/login', { alias: 'ok', instanceUrl: 'http://example.my.salesforce.com' })).statusCode).toBe(400);
+    expect(login).not.toHaveBeenCalled();
+    const r = await call('POST', '/api/orgs/login', { alias: 'new-org', instanceUrl: 'https://example.my.salesforce.com/some/path' });
+    expect(r.statusCode).toBe(200);
+    expect(login).toHaveBeenCalledWith('new-org', 'https://example.my.salesforce.com');
+  });
+
+  it('shows the org overview with measured API limits', async () => {
+    const r = (await setup().call('GET', '/api/orgs/dev/overview')).json();
+    expect(r.org.orgId).toBe(ORG.orgId);
+    expect(r.limits.apiRequests).toMatchObject({ Max: 1_000_000 });
+    expect(r.permissions).toBeDefined();
+  });
+
+  it('lists discovered objects', async () => {
+    const r = (await setup().call('GET', '/api/orgs/dev/objects')).json();
+    expect(r.objects.map((o: { name: string }) => o.name)).toEqual(expect.arrayContaining(['Account', 'Contact']));
+  });
+
+  it('plans an export without writing anything', async () => {
+    const r = await setup().call('POST', '/api/plan', { org: 'dev', profile: profile() });
+    expect(r.statusCode).toBe(200);
+    const body = r.json();
+    expect(body.objects.map((o: { name: string }) => o.name).sort()).toEqual(['Account', 'Contact']);
+    expect(body.budgetProblem).toBeNull();
+    expect(body.config.outDir).toBe(path.join(dir, 'out'));
+    await expect(readFile(path.join(dir, 'out', 'dev.sqlite'))).rejects.toThrow();
+  });
+
+  it('rejects an invalid profile', async () => {
+    const r = await setup().call('POST', '/api/plan', { org: 'dev', profile: { writer: 'excel' } });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error).toMatch(/Invalid profile/);
+  });
+
+  it('gives default output locations per writer', async () => {
+    const r = (await setup().call('GET', '/api/defaults?org=dev&writer=csv-zip')).json();
+    expect(r.writer).toBe('csv-zip');
+    expect(r.outDir.endsWith(path.join('sf-exfil', 'dev'))).toBe(true);
+    expect(r.baseName).toMatch(/^dev-\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe('runs', () => {
+  it('runs a real export end to end and streams its events', async () => {
+    const { call, runs } = setup();
+    const start = await call('POST', '/api/runs', { org: 'dev', profile: profile() });
+    expect(start.statusCode).toBe(202);
+    await runs.settled();
+    const cur = (await call('GET', '/api/runs/current')).json().run;
+    expect(cur.state).toBe('complete');
+    expect(cur.result.manifest.objects.map((o: { exported: number }) => o.exported).sort()).toEqual([2, 3]);
+
+    const sse = await call('GET', '/api/runs/current/events');
+    expect(sse.headers['content-type']).toContain('text/event-stream');
+    const events = sse.body.split('\n\n').filter(Boolean).map((b) => JSON.parse(b.split('\n').find((l) => l.startsWith('data: '))?.slice(6) ?? 'null'));
+    expect(events[0]).toEqual({ type: 'state', state: 'running' });
+    expect(events.some((e) => e.type === 'object' && e.status === 'done')).toBe(true);
+    expect(events.at(-1)).toEqual({ type: 'state', state: 'complete' });
+    const later = await call('GET', `/api/runs/current/events?after=${cur.lastSeq - 1}`);
+    expect(later.body.match(/^id: /gm)).toHaveLength(1);
+  });
+
+  it('pauses and resumes, keeps the password private, and refuses a second run', async () => {
+    const calls: Array<{ cfg: RunConfig; deps: RunDeps }> = [];
+    const runExport = vi.fn(async (cfg: RunConfig, deps: RunDeps): Promise<RunResult> => {
+      calls.push({ cfg, deps });
+      const status = calls.length === 1 ? await new Promise<'paused'>((resolve) => deps.signal?.addEventListener('abort', () => resolve('paused'))) : 'complete';
+      return { status, manifest: {} as RunResult['manifest'], outputs: [], ...(status === 'paused' ? { stopReason: 'Cancelled' } : {}) };
+    });
+    const { call, runs } = setup({ runExport });
+    const secret = 'correct horse battery';
+    expect((await call('POST', '/api/runs', { org: 'dev', profile: profile({ encrypt: true }), password: 'short' })).statusCode).toBe(400);
+    const start = await call('POST', '/api/runs', { org: 'dev', profile: profile({ encrypt: true }), password: secret });
+    expect(start.statusCode).toBe(202);
+    expect((await call('POST', '/api/runs', { org: 'dev', profile: profile() })).statusCode).toBe(409);
+    expect((await call('POST', '/api/runs/current/resume')).statusCode).toBe(409);
+
+    expect((await call('POST', '/api/runs/current/pause')).json().run.state).toBe('pausing');
+    await runs.settled();
+    expect((await call('GET', '/api/runs/current')).json().run.state).toBe('paused');
+
+    expect((await call('POST', '/api/runs/current/resume')).statusCode).toBe(200);
+    await runs.settled();
+    const cur = await call('GET', '/api/runs/current');
+    expect(cur.json().run.state).toBe('complete');
+    expect(calls.map((c) => c.deps.password)).toEqual([secret, secret]);
+    expect(calls[1]?.deps.forceFresh).toBe(false);
+
+    const everything = [start.body, cur.body, (await call('GET', '/api/runs/current/events')).body].join('\n');
+    expect(everything).not.toContain(secret);
+  });
+});
+
+describe('profiles and local folders', () => {
+  it('saves, lists, loads and deletes validated profiles', async () => {
+    const { call } = setup();
+    expect((await call('PUT', '/api/profiles/Weekly backup', { profile: { preset: 'business', writer: 'duckdb' } })).statusCode).toBe(200);
+    expect((await call('GET', '/api/profiles')).json().profiles).toEqual(['Weekly backup']);
+    expect((await call('GET', '/api/profiles/Weekly backup')).json().profile).toEqual({ preset: 'business', writer: 'duckdb' });
+    expect((await call('PUT', '/api/profiles/bad', { profile: { writer: 'excel' } })).statusCode).toBe(400);
+    expect((await call('PUT', '/api/profiles/..%2Fescape', { profile: {} })).statusCode).toBe(400);
+    expect((await call('DELETE', '/api/profiles/Weekly backup')).statusCode).toBe(200);
+    expect((await call('GET', '/api/profiles/Weekly backup')).statusCode).toBe(404);
+  });
+
+  it('lists folders only, creates folders and opens existing ones', async () => {
+    const { call, openFolder } = setup();
+    await mkdir(path.join(dir, 'Backups'));
+    await writeFile(path.join(dir, 'secret.txt'), 'x');
+    const list = (await call('GET', `/api/fs/list?path=${encodeURIComponent(dir)}`)).json();
+    expect(list.dirs).toContain('Backups');
+    expect(list.dirs).not.toContain('secret.txt');
+    expect(list.parent).toBe(path.dirname(dir));
+    expect((await call('GET', '/api/fs/list')).json().path).toBe(dir);
+
+    expect((await call('POST', '/api/fs/mkdir', { parent: dir, name: 'New' })).json().path).toBe(path.join(dir, 'New'));
+    expect((await call('POST', '/api/fs/mkdir', { parent: dir, name: '../up' })).statusCode).toBe(400);
+
+    expect((await call('POST', '/api/open-folder', { path: path.join(dir, 'nope') })).statusCode).toBe(404);
+    expect((await call('POST', '/api/open-folder', { path: path.join(dir, 'Backups') })).statusCode).toBe(200);
+    expect(openFolder).toHaveBeenCalledWith(path.join(dir, 'Backups'));
+  });
+
+  it('returns sanitised diagnostics', async () => {
+    const r = (await setup().call('GET', '/api/diag')).json();
+    expect(r.text).toContain('sf-exfil: ');
+    expect(r.text).not.toContain(dir);
+  });
+});
