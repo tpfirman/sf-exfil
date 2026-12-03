@@ -8,7 +8,7 @@ import { FakeOrg, fields, makeRecords } from '../test/fake-org.js';
 import { NO_WAIT } from '../test/fake-transport.js';
 import { readDuckTable, readSqliteTable, readZip } from '../test/read-output.js';
 import type { RunConfig } from './config.js';
-import { type RunEvent, runExport } from './run.js';
+import { planExport, type RunEvent, runExport } from './run.js';
 
 const ORG: OrgInfo = {
   orgId: '00D000000000000AAA',
@@ -201,6 +201,26 @@ describe('runExport', () => {
     expect(r.status).toBe('paused');
     expect(r.stopReason).toMatch(/Bulk API jobs .* only 0 are left/);
     expect(o.transport.requests.some((q) => q.path.includes('/jobs/query'))).toBe(false);
+  });
+
+  it('planExport previews the run without writing anything', async () => {
+    const o = org();
+    const plan = await planExport(cfg(), deps(o));
+    expect(plan.plans.map((p) => p.object).sort()).toEqual(['Account', 'Contact', 'Invoice__c']);
+    expect(plan.budget.apiCalls).toBeGreaterThan(0);
+    expect(plan.budgetProblem).toBeUndefined();
+    await expect(stat(path.join(dir, 'out'))).rejects.toThrow();
+    expect(o.transport.requests.some((q) => q.method !== 'GET' && !q.path.includes('composite/batch'))).toBe(false);
+
+    const r = await runExport(cfg(), deps(o));
+    expect(r.manifest.objects.map((x) => x.name).sort()).toEqual(plan.plans.map((p) => p.object).sort());
+  });
+
+  it('planExport reports the budget problem a run would stop on', async () => {
+    const o = org();
+    o.api = { used: 7_999_900, max: 10_000_000 };
+    const plan = await planExport(cfg(), deps(o));
+    expect(plan.budgetProblem).toMatch(/needs about \d+ API calls/);
   });
 
   it('isolates per-object failures and reports them', async () => {

@@ -1,4 +1,4 @@
-import { Org } from '@salesforce/core';
+import { AuthInfo, Org, type OrgAuthorization } from '@salesforce/core';
 import { AuthError } from '../errors.js';
 import { SafeConnection, type SafeConnectionOptions } from '../safe/safe-connection.js';
 import { FetchTransport, type FetchTransportOptions } from './transport.js';
@@ -69,4 +69,43 @@ export async function connectWithOrg(org: Org, opts: ConnectOptions = {}): Promi
       isSandbox: await org.isSandbox().catch(() => false),
     },
   };
+}
+
+/** An sf CLI login, as shown in the org picker. Never carries a token. */
+export type OrgSummary = {
+  /** First alias, else the username: what other commands accept as `-o`. */
+  label: string;
+  aliases: string[];
+  username: string;
+  orgId: string;
+  instanceUrl?: string;
+  kind: 'sandbox' | 'scratch' | 'devhub' | 'org';
+  /** The sf CLI's default target org. */
+  isDefault: boolean;
+  expired: boolean | 'unknown';
+  /** Why the CLI couldn't read this login, if it couldn't. */
+  error?: string;
+};
+
+/** Every org the sf CLI is logged in to. The CLI's stored tokens are dropped here, field by field. */
+export async function listOrgs(
+  list: () => Promise<OrgAuthorization[]> = () => AuthInfo.listAllAuthorizations(),
+): Promise<OrgSummary[]> {
+  const auths = await list();
+  return auths
+    .map((a): OrgSummary => {
+      const aliases = a.aliases ?? [];
+      return {
+        label: aliases[0] ?? a.username,
+        aliases,
+        username: a.username,
+        orgId: a.orgId,
+        ...(a.instanceUrl ? { instanceUrl: a.instanceUrl } : {}),
+        kind: a.isScratchOrg ? 'scratch' : a.isSandbox ? 'sandbox' : a.isDevHub ? 'devhub' : 'org',
+        isDefault: (a.configs ?? []).includes('target-org'),
+        expired: a.isExpired,
+        ...(a.error ? { error: a.error } : {}),
+      };
+    })
+    .sort((x, y) => Number(y.isDefault) - Number(x.isDefault) || x.label.localeCompare(y.label));
 }
