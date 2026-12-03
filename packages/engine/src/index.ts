@@ -3,7 +3,7 @@ export { nativeModuleInfo, type NativeModuleInfo } from './native/info.js';
 export * from './errors.js';
 export { SafeConnection, type QueryJobInfo, type QueryJobOperation, type CompositeBatchResult } from './safe/safe-connection.js';
 export type { HttpMethod, HttpRequest } from './safe/types.js';
-export { connectToOrg, connectWithOrg, type OrgInfo, type ConnectOptions } from './auth/org.js';
+export { connectToOrg, connectWithOrg, listOrgs, type OrgInfo, type OrgSummary, type ConnectOptions } from './auth/org.js';
 export { withRetry, isRetryable, type RetryOptions } from './http/retry.js';
 export * from './discovery/types.js';
 export { classifyObject, classifyAll, namespaceOf, REGISTRY, type Registry } from './discovery/classify.js';
@@ -23,7 +23,19 @@ export * from './writers/types.js';
 export { WRITERS, getWriter } from './writers/registry.js';
 export { logicalType, type LogicalType } from './writers/type-mapper.js';
 export * from './runner/config.js';
-export { runExport, type RunEvent, type RunDeps, type RunResult, type RunPhase, type FilesStage, type FilesStageContext } from './runner/run.js';
+export {
+  runExport,
+  planExport,
+  checkBudget,
+  type ExportPlan,
+  type PlanDeps,
+  type RunEvent,
+  type RunDeps,
+  type RunResult,
+  type RunPhase,
+  type FilesStage,
+  type FilesStageContext,
+} from './runner/run.js';
 export { Journal, hashConfig, type RunStatus } from './runner/journal.js';
 export * from './manifest/manifest.js';
 export { createFilesStage, contentVersionFilter, fetchLinks, type FileItem } from './files/pipeline.js';

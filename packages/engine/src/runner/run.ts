@@ -12,7 +12,7 @@ import { ApiError, ApiLimitError, AuthError, CancelledError, SfExfilError, Write
 import { isRetryable } from '../http/retry.js';
 import { type OrgLimits, readLimits, SafetyFloor } from '../limits/limits.js';
 import { LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
-import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, planObject } from '../planner/plan.js';
+import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, type PlanOptions, planObject } from '../planner/plan.js';
 import { BulkJobExpiredError, readBulk } from '../query/bulk2.js';
 import { readRestKeyset } from '../query/rest-keyset.js';
 import { buildSoql } from '../query/soql.js';
@@ -147,20 +147,38 @@ async function exactCount(
   }
 }
 
-export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
+export type PlanDeps = Pick<RunDeps, 'conn' | 'org' | 'signal' | 'onEvent' | 'cacheDir' | 'tuning'>;
+
+/** What an export will do, computed without writing anything: the Review screen and `runExport` share it. */
+export type ExportPlan = {
+  plans: ObjectPlan[];
+  notExported: Manifest['notExported'];
+  budget: BudgetEstimate;
+  perms?: PermissionCheck;
+  limits: OrgLimits;
+  warnings: string[];
+  /**
+   * Why a fresh run would refuse to start (the same `checkBudget` verdict the run applies), or
+   * undefined when it fits the org's measured allowance.
+   */
+  budgetProblem?: string;
+  planOpts: PlanOptions;
+};
+
+/**
+ * Pre-flight, discovery, selection, describes and planning: everything before the journal and
+ * writer. Read-only, costs a handful of API calls (more when describes aren't cached).
+ */
+export async function planExport(cfg: RunConfig, deps: PlanDeps): Promise<ExportPlan> {
   const { conn, org, signal } = deps;
   const emit = deps.onEvent ?? (() => {});
-  const now = deps.now ?? (() => new Date());
-  const startedAt = now();
-  const floor = new SafetyFloor(cfg.safetyFloorPct ?? CONFIG_DEFAULTS.safetyFloorPct);
-  const unsubscribe = conn.onApiUsage((u) => floor.update(u));
   const warnings: string[] = [];
   const warn = (message: string) => {
     warnings.push(message);
     emit({ type: 'warning', message });
   };
-  if (cfg.encrypt && !deps.password) throw new SfExfilError('Encryption was requested but no password was provided.');
-
+  const floor = new SafetyFloor(cfg.safetyFloorPct ?? CONFIG_DEFAULTS.safetyFloorPct);
+  const unsubscribe = conn.onApiUsage((u) => floor.update(u));
   try {
     // ── Pre-flight ────────────────────────────────────────────────────────────
     emit({ type: 'phase', phase: 'preflight' });
@@ -173,7 +191,6 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
       warn(`Could not check user permissions (${(e as Error).name}).`);
     }
     const limits = await readLimits(conn, signal);
-    floor.updateFromLimits(limits);
 
     // ── Discovery & selection ─────────────────────────────────────────────────
     emit({ type: 'phase', phase: 'discovery' });
@@ -242,6 +259,33 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
       else plans.push(p);
     }
     const budget = estimateBudget(plans, { describeObjects: missing.length, remainingApiCalls: limits.DailyApiRequests?.Remaining }, planOpts);
+    floor.updateFromLimits(limits);
+    const budgetProblem = checkBudget(estimateBudget(plans, { describeObjects: 0 }, planOpts), floor, limits);
+    return { plans, notExported, budget, ...(perms ? { perms } : {}), limits, warnings, ...(budgetProblem ? { budgetProblem } : {}), planOpts };
+  } finally {
+    unsubscribe();
+  }
+}
+
+export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
+  const { conn, org, signal } = deps;
+  const emit = deps.onEvent ?? (() => {});
+  const now = deps.now ?? (() => new Date());
+  const startedAt = now();
+  const floor = new SafetyFloor(cfg.safetyFloorPct ?? CONFIG_DEFAULTS.safetyFloorPct);
+  const unsubscribe = conn.onApiUsage((u) => floor.update(u));
+  const warnings: string[] = [];
+  const warn = (message: string) => {
+    warnings.push(message);
+    emit({ type: 'warning', message });
+  };
+  if (cfg.encrypt && !deps.password) throw new SfExfilError('Encryption was requested but no password was provided.');
+
+  try {
+    const planned = await planExport(cfg, { ...deps, onEvent: emit });
+    warnings.push(...planned.warnings);
+    const { plans, notExported, budget, perms, limits, planOpts } = planned;
+    floor.updateFromLimits(limits);
 
     // ── Journal & writer ──────────────────────────────────────────────────────
     const outDir = path.resolve(cfg.outDir);
