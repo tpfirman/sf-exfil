@@ -58,6 +58,17 @@ export function DataStep(props: {
     props.onChange(next);
   };
   const selectedRecords = objects.reduce((s, o) => s + (selected.has(o.name) ? (o.approxCount ?? 0) : 0), 0);
+  const setAllOpen = (value: boolean) => setOpen(Object.fromEntries(groupsOf(objects, showSystem).map((g) => [g.key, value])));
+  const nav = (
+    <div className="actions">
+      <Button kind="ghost" onClick={props.onBack}>
+        Back
+      </Button>
+      <Button kind="primary" disabled={selected.size === 0} onClick={props.onNext}>
+        Next: options
+      </Button>
+    </div>
+  );
 
   return (
     <section className="panel" aria-labelledby="data-h">
@@ -77,9 +88,21 @@ export function DataStep(props: {
         </div>
       </div>
 
+      {nav}
+
       <div className="toolbar">
         <input type="search" placeholder="Search objects by name or label" aria-label="Search objects" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <Check label="Show system objects" checked={showSystem} onChange={setShowSystem} />
+        <span className="toolbar-right">
+          <Check label="Show system objects" checked={showSystem} onChange={setShowSystem} />
+          <span className="quick">
+            <Button kind="ghost" disabled={q !== ''} title={q ? 'Clear the search to collapse groups' : undefined} onClick={() => setAllOpen(true)}>
+              Expand all
+            </Button>
+            <Button kind="ghost" disabled={q !== ''} title={q ? 'Clear the search to collapse groups' : undefined} onClick={() => setAllOpen(false)}>
+              Collapse all
+            </Button>
+          </span>
+        </span>
       </div>
 
       {groups.length === 0 ? <p className="muted">No objects match “{query}”.</p> : null}
@@ -150,14 +173,7 @@ export function DataStep(props: {
         })}
       </div>
 
-      <div className="actions">
-        <Button kind="ghost" onClick={props.onBack}>
-          Back
-        </Button>
-        <Button kind="primary" disabled={selected.size === 0} onClick={props.onNext}>
-          Next: options
-        </Button>
-      </div>
+      {nav}
     </section>
   );
 }

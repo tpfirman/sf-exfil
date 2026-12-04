@@ -44,9 +44,21 @@ export function DestinationStep(props: {
   const pwProblem = passwordProblem(value.encrypt, props.password, pw2);
   const ext = value.writer === 'csv-zip' ? '.zip' : value.writer === 'duckdb' ? '.duckdb' : '.sqlite';
 
+  const nav = (
+    <div className="actions">
+      <Button kind="ghost" onClick={props.onBack}>
+        Back
+      </Button>
+      <Button kind="primary" disabled={pwProblem !== null} onClick={props.onNext}>
+        Next: review
+      </Button>
+    </div>
+  );
+
   return (
     <section className="panel" aria-labelledby="dest-h">
       <h1 id="dest-h">Destination</h1>
+      {nav}
 
       <div className="writer-list" role="radiogroup" aria-label="Output format">
         {WRITERS.map((w) => (
@@ -103,14 +115,7 @@ export function DestinationStep(props: {
         />
       ) : null}
 
-      <div className="actions">
-        <Button kind="ghost" onClick={props.onBack}>
-          Back
-        </Button>
-        <Button kind="primary" disabled={pwProblem !== null} onClick={props.onNext}>
-          Next: review
-        </Button>
-      </div>
+      {nav}
     </section>
   );
 }
