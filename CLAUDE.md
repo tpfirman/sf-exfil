@@ -139,7 +139,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 
 ## Status
 Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 screens, checked against `sfx-dev` in headless Chromium.
-- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (manual-only `workflow_dispatch` while private; restore push/PR triggers when public), stub `exfil diag`
+- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (Linux, macOS, Windows) on pushes to main and on PRs, stub `exfil diag`
 - [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
 - [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
 - [x] Discovery, field filter, limits (`engine/src/discovery`, `fields`, `limits`)
@@ -186,3 +186,8 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
 
 ## Open questions / notes
 - Publishing: the plugin depends on `@sf-exfil/engine` (a private workspace package). Before publishing, either bundle the engine into the plugin or publish it under a scope. Decide before the first release.
+
+## Repository (public)
+- `main` has two rulesets. **Protect main** blocks force pushes and deletion for everyone, with no bypass. **Main via PR** requires a PR whose three `check (<os>)` CI jobs pass, and repo admins can bypass it, so the local merge-and-push workflow still works.
+- Only merge commits are allowed on GitHub (squash and rebase merging are off).
+- Commits use the GitHub noreply email (set in this repo's git config). History was rewritten once, before going public, to remove a personal email. Don't commit with a personal address.
