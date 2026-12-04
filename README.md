@@ -4,7 +4,8 @@
 
 - Uses your **existing `sf` CLI login**. No Connected App, no External Client App, no token copying.
 - **Strictly read-only.** Every request passes through an allowlist that blocks anything that could write to your org.
-- Discovers objects automatically, chooses REST or Bulk API 2.0 per object, respects your API limits, and can resume after an interruption.
+- Discovers objects automatically, chooses REST or Bulk API 2.0 per object, checks your org's API limits before and during a run, and can resume after an interruption.
+- Run it from a **local web UI** (`sf exfil ui`) or the **command line** (`sf exfil run`).
 - Writes to **zipped CSV**, **DuckDB** or **SQLite**, with optional encryption.
 - Exports Files (ContentVersion), Attachments and Notes, with checksums.
 
@@ -25,7 +26,7 @@ sf-exfil is not published yet. When it is:
 sf plugins install sf-exfil
 ```
 
-Salesforce only accepts plugin signatures hosted on its own domains, so no third-party plugin can be "signed" (see [docs/spikes.md](docs/spikes.md)). You will be asked to confirm the install once. To skip the prompt, add the plugin to the allowlist with `sf plugins trust allowlist add --name sf-exfil`. Releases are published with npm provenance, which ties each package to its source commit.
+The plugin is not signed: Salesforce only accepts plugin signatures hosted on its own domains, so no third-party plugin can be. You will be asked to confirm the install once. To skip the prompt, add the plugin to the allowlist with `sf plugins trust allowlist add --name sf-exfil`. Releases are published with npm provenance, which ties each package to its source commit.
 
 ## Usage
 
@@ -58,26 +59,41 @@ sf exfil run --profile prod.json
 # Specific objects to a CSV zip, encrypted
 SF_EXFIL_PASSWORD=... sf exfil run -o myOrg --objects Account,Contact,Opportunity --writer csv-zip --encrypt
 
+# Only the objects you list (no preset), into a chosen folder
+sf exfil run -o myOrg --preset none --objects Account,Contact -d ~/Backups/salesforce
+
 # Diagnostics to paste into a GitHub issue (sanitised; nothing is sent anywhere)
 sf exfil diag
 ```
+
+Other `sf exfil run` options:
+- `--include-deleted`: include deleted and archived records.
+- `--text-columns`: store every column as text instead of typed columns.
+- `--no-files`: skip Files, Notes and Attachments.
+- `--fresh`: start over instead of resuming an interrupted run in the output folder.
+- `--exclude`: leave objects out of a preset.
+
+`sf exfil run --help` lists them all. With `--encrypt`, the password comes from `SF_EXFIL_PASSWORD`, or you're asked for it twice.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Complete |
 | 2 | Partial: some objects or files failed (see the summary and manifest) |
-| 3 | Paused: API safety floor reached, Ctrl+C, or an auth or network problem. **Re-run the same command to resume.** |
+| 3 | Paused or not started: not enough API allowance, the safety floor was reached, Ctrl+C, or an auth or network problem. **Re-run the same command to resume.** |
 
 ### Outputs
 
-- **DuckDB / SQLite**: one file per profile (`<alias>.duckdb`). Each run replaces the tables in place. The file also contains:
+Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or Destination in the UI).
+
+- **DuckDB / SQLite**: one database file (`<alias>.duckdb` or `<alias>.sqlite`). Each run replaces the tables in place. The file also contains:
   - `_runs`: run history
   - `_manifest`: each run's manifest
   - `_relationships`: lookup field → parent object
   - `_fields`: the fields that were exported or skipped, and why
   - `_files` and `_file_links`: when files are included
 - **CSV zip**: a dated snapshot (`<alias>-<date>.zip`) with one CSV per object plus the same metadata tables, `manifest.json` and `files/`.
-- **Files**: `files/<ContentDocumentId>/<VersionId>_<name>`. The MD5 is checked against Salesforce's checksum, and a SHA-256 is recorded too.
+- **Files**: `files/<ContentDocumentId>/<VersionId>_<name>`, with Notes saved as `.html` and Attachments under `files/Attachment/<ParentId>/`. The MD5 is checked against Salesforce's checksum, and a SHA-256 is recorded too.
+- **Manifest**: `<alias>.manifest.json` beside the output (unencrypted runs) lists expected and exported counts per object, the queries used, skipped fields, warnings and the API calls used.
 - **Encryption** (`--encrypt`):
   - CSV zip: AES-256 zip
   - SQLite: SQLCipher v4
@@ -87,7 +103,7 @@ sf exfil diag
 ### Safety
 
 - **Read-only.** A request allowlist blocks anything that could change org data, before it is sent.
-- **Safety floor.** The run pauses if the org's remaining daily API calls drop below 20% (`safetyFloorPct`), so your integrations keep working.
+- **API limits.** Before any export work, the run reads your org's actual daily API allowance. It doesn't start unless its estimate, plus a 25% margin, fits in what's left above a safety floor (20% by default, `safetyFloorPct`). If the allowance can't be read, it doesn't start. During the run it pauses if the remaining allowance drops below the floor, so your other integrations keep working.
 - **Live data.** Expected and exported counts can differ slightly, because the org is live while the export runs.
 
 ## Development
