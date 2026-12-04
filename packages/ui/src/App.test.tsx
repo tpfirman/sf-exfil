@@ -78,7 +78,14 @@ function fakeApi() {
   return { api: api as unknown as Api, raw: api, started };
 }
 
-const next = (label: RegExp) => fireEvent.click(screen.getByRole('button', { name: label }));
+/** Every step has the same Back/Next bar above and below its content; alternate which one we use. */
+let useTop = true;
+const next = (label: RegExp) => {
+  const buttons = screen.getAllByRole('button', { name: label });
+  expect(buttons.length).toBeGreaterThanOrEqual(1);
+  fireEvent.click((useTop ? buttons[0] : buttons.at(-1)) as HTMLElement);
+  useTop = !useTop;
+};
 
 describe('UI wizard', () => {
   it('walks from org choice to a finished export report', async () => {
@@ -87,13 +94,19 @@ describe('UI wizard', () => {
 
     fireEvent.click(await screen.findByRole('radio', { name: /dev/ }));
     await screen.findByText(/14,000 of 15,000/);
+    expect(screen.getAllByRole('button', { name: /Next: choose data/ })).toHaveLength(2);
     next(/Next: choose data/);
 
     await screen.findByText(/objects selected/);
+    expect(screen.getAllByRole('button', { name: /Next: options/ })).toHaveLength(2);
     expect((screen.getByLabelText('Export Account') as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByLabelText('Export AccountShare')).toBeNull();
     fireEvent.click(screen.getByLabelText('Show system objects'));
-    fireEvent.click(screen.getByRole('button', { name: /^▸ System/ }));
+    // Expand all / Collapse all act on every group (System starts collapsed).
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
+    expect(screen.queryByLabelText('Export Account')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
+    expect((screen.getByLabelText('Export Account') as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText('Export AccountShare') as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByLabelText('Export Contact'));
     next(/Next: options/);
@@ -103,7 +116,7 @@ describe('UI wizard', () => {
     fireEvent.click(screen.getByLabelText(/Encrypt the output/));
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'correct horse' } });
     fireEvent.change(screen.getByLabelText('Repeat password'), { target: { value: 'correct horsE' } });
-    expect((screen.getByRole('button', { name: /Next: review/ }) as HTMLButtonElement).disabled).toBe(true);
+    for (const b of screen.getAllByRole('button', { name: /Next: review/ })) expect((b as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Repeat password'), { target: { value: 'correct horse' } });
     next(/Next: review/);
 
@@ -112,6 +125,7 @@ describe('UI wizard', () => {
     expect(profile).toMatchObject({ targetOrg: 'dev', preset: 'none', objects: ['Account'], writer: 'sqlite', encrypt: true });
     expect(JSON.stringify(profile)).not.toContain('correct horse');
 
+    expect(screen.getAllByRole('button', { name: /Start export/ })).toHaveLength(2);
     await act(async () => next(/Start export/));
     await screen.findByRole('heading', { name: 'Report' });
     expect(started[0]?.password).toBe('correct horse');

@@ -35,10 +35,26 @@ export function ReviewStep(props: {
   const records = plan?.objects.reduce((s, o) => s + (o.estimatedRecords ?? 0), 0) ?? 0;
   const bulk = plan?.objects.filter((o) => o.api === 'bulk').length ?? 0;
   const pct = plan?.budget.pctOfRemaining;
+  const nav = (
+    <div className="actions">
+      <Button kind="ghost" onClick={props.onBack} disabled={props.starting}>
+        Back
+      </Button>
+      <span className="actions-right">
+        <label className="check-inline" title="Ignore an interrupted export in this folder and start over">
+          <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /> start over (don't resume)
+        </label>
+        <Button kind="primary" disabled={!plan || plan.budgetProblem !== null || plan.objects.length === 0} busy={props.starting} onClick={() => props.onStart(fresh)}>
+          Start export
+        </Button>
+      </span>
+    </div>
+  );
 
   return (
     <section className="panel" aria-labelledby="rev-h">
       <h1 id="rev-h">Review</h1>
+      {nav}
       {error ? <Alert kind="error" title="Could not plan the export">{error}</Alert> : null}
       {!plan && !error ? <Loading>Planning: reading object definitions and counting records…</Loading> : null}
 
@@ -112,19 +128,7 @@ export function ReviewStep(props: {
       ) : null}
 
       {props.startError ? <Alert kind="error" title="The export did not start">{props.startError}</Alert> : null}
-      <div className="actions">
-        <Button kind="ghost" onClick={props.onBack} disabled={props.starting}>
-          Back
-        </Button>
-        <span className="actions-right">
-          <label className="check-inline" title="Ignore an interrupted export in this folder and start over">
-            <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /> start over (don't resume)
-          </label>
-          <Button kind="primary" disabled={!plan || plan.budgetProblem !== null || plan.objects.length === 0} busy={props.starting} onClick={() => props.onStart(fresh)}>
-            Start export
-          </Button>
-        </span>
-      </div>
+      {nav}
     </section>
   );
 }

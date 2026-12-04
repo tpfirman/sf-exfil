@@ -89,6 +89,7 @@ main { width: 100%; max-width: 1180px; margin: 0 auto; padding: 1.25rem clamp(1r
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .toolbar h2 { margin: 0; }
 .toolbar input[type='search'] { flex: 1 1 320px; max-width: 520px; }
+.toolbar-right { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .input-row { display: flex; gap: 0.5rem; }
 .input-row input { flex: 1; min-width: 0; }
 

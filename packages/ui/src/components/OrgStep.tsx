@@ -37,6 +37,15 @@ export function OrgStep(props: {
     };
   }, [api, org]);
 
+  const nav = (
+    <div className="actions">
+      <span />
+      <Button kind="primary" disabled={!org || !overview} onClick={props.onNext}>
+        Next: choose data
+      </Button>
+    </div>
+  );
+
   return (
     <section className="panel" aria-labelledby="org-h">
       <div className="panel-head">
@@ -46,6 +55,7 @@ export function OrgStep(props: {
         </div>
         {profiles.length > 0 ? <ProfilePicker profiles={profiles} onLoad={props.onLoadProfile} /> : null}
       </div>
+      {nav}
 
       {error ? <Alert kind="error" title="Could not list your sf CLI logins">{error}</Alert> : null}
       {!orgs && !error ? <Loading>Reading sf CLI logins…</Loading> : null}
@@ -99,12 +109,7 @@ export function OrgStep(props: {
         </div>
       ) : null}
 
-      <div className="actions">
-        <span />
-        <Button kind="primary" disabled={!org || !overview} onClick={props.onNext}>
-          Next: choose data
-        </Button>
-      </div>
+      {nav}
     </section>
   );
 }

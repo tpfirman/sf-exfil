@@ -5,9 +5,20 @@ export function OptionsStep({ value, onChange, onBack, onNext }: { value: Option
   const set = <K extends keyof Options>(k: K, v: Options[K]) => onChange({ ...value, [k]: v });
   const setFiles = <K extends keyof Options['files']>(k: K, v: Options['files'][K]) => onChange({ ...value, files: { ...value.files, [k]: v } });
   const f = value.files;
+  const nav = (
+    <div className="actions">
+      <Button kind="ghost" onClick={onBack}>
+        Back
+      </Button>
+      <Button kind="primary" onClick={onNext}>
+        Next: destination
+      </Button>
+    </div>
+  );
   return (
     <section className="panel" aria-labelledby="opt-h">
       <h1 id="opt-h">Options</h1>
+      {nav}
 
       <div className="card">
         <h2>Records</h2>
@@ -65,14 +76,7 @@ export function OptionsStep({ value, onChange, onBack, onNext }: { value: Option
         </Field>
       </div>
 
-      <div className="actions">
-        <Button kind="ghost" onClick={onBack}>
-          Back
-        </Button>
-        <Button kind="primary" onClick={onNext}>
-          Next: destination
-        </Button>
-      </div>
+      {nav}
     </section>
   );
 }
