@@ -31,7 +31,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - ESM everywhere (`"type": "module"`, NodeNext). Relative imports need a `.js` suffix.
 
 ## Hard invariants (do not break)
-1. **Read-only.** Every Salesforce HTTP request goes through `SafeConnection` and its allowlist. Raw jsforce and `Connection` may only be imported in `packages/engine/src/auth/`, and ESLint `no-restricted-imports` enforces this. Any change to the allowlist needs a test that tries the write path and sees it blocked.
+1. **Read-only.** Every Salesforce HTTP request goes through `SafeConnection` and its allowlist. Raw jsforce and `Connection` may only be imported in `packages/engine/src/auth/`, and ESLint enforces this (`no-restricted-imports`, plus `no-restricted-syntax` against calling an `Org`'s `getConnection()`). Any change to the allowlist needs a test that tries the write path and sees it blocked.
 2. **Tokens stay in memory.** They never go into the journal, manifest, logs, profiles, error messages or diag output.
 3. **No telemetry.** `sf exfil diag` output contains tool, Node and OS versions and error types only: no org data, object names, tokens or paths.
 4. **No org data in the repo.** Fixtures are synthetic or scrubbed. Org IDs, usernames and instance URLs are replaced with obvious fakes (`00D000000000000AAA`, `user@example.com`, `https://example.my.salesforce.com`).
@@ -41,6 +41,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 - GET is allowed only on an explicit list of resources (`sobjects`, `query`, `queryAll`, `limits`, `jobs/query`, and the version roots). That is deliberate: `GET tooling/executeAnonymous` runs Apex. Add a resource only with tests.
 - POST is allowed only for creating `jobs/query` (SELECT, query or queryAll) and for a `composite/batch` whose sub-requests are all allowed GETs. PATCH (`{"state":"Aborted"}` only) and DELETE are allowed only on query jobs this run created or adopted from the journal.
 - Rejected outright: `_HttpMethod` overrides, override headers, absolute URLs, traversal and encoded separators.
+- SOQL in `q=` parameters (composite sub-requests too) and query-job bodies may not use `UPDATE VIEWSTAT`, `UPDATE TRACKING`, `FOR VIEW`, `FOR REFERENCE` or `FOR UPDATE`; string literals are ignored when matching.
 - Tests: `allowlist.test.ts` holds the catalogue of write paths. When you add an endpoint, add its write variants there. Disabling the guard makes about 70 tests fail, which is a quick mutation check.
 - `FetchTransport` never follows redirects (the bearer token could leak). On a 401 it refreshes once (single-flight) via `org.refreshAuth()`.
 - Tests use `FakeTransport` with `NO_WAIT` retry options (`engine/src/test/fake-transport.ts`).
@@ -82,7 +83,9 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
   - SQLite: SQLCipher v4 (`applySqliteKey`).
   - DuckDB: `ATTACH … (ENCRYPTION_KEY …)`.
   - For an encrypted DB with files, the files are zipped with AES into `<base>-files.zip` and the plaintext `files/` is removed.
-  - Caveat: CSV parts and downloaded files are plaintext in the output folder *during* a run.
+  - Caveat: CSV parts and downloaded files are plaintext in the output folder *during* a run. The CLI and UI warn about it.
+- Permissions: `runExport` runs under `withPrivateUmask` (umask 077, `util/private-fs.ts`), which also covers files native code creates (DB WAL/SHM). Explicit modes back it up: `PRIVATE_DIR` (0700) for folders we create, `writePrivateFile` (0600) for the manifest, and `makePrivate` for a DB updated in place. Never chmod a folder the user already had. `run.test.ts` and `pipeline.test.ts` check the modes.
+- CSV: `escapeFormula` prefixes `'` to cells starting with `=`, `+`, `-`, `@`, tab or CR, except plain numbers (so don't switch to csv-stringify's `escape_formulas`, which would change `-5`). The manifest records `csvFormulasEscaped`.
 - DuckDB: each sink has its own connection. DDL (stage create and commit swap) is serialised with a `Mutex` to avoid catalog conflicts.
 - Tests read outputs back with `test/read-output.ts`, using yauzl for zips and 7z for AES zips. The encrypted csv-zip check is skipped if `7z` isn't installed.
 
@@ -159,13 +162,15 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
   - Phase 0 auth and refresh spikes
 
 ## Local UI server (packages/plugin/src/server)
-- `createApp(deps)` is a Fastify app with injectable dependencies (connect, listOrgs, login, openFolder, runExport), so tests use `FakeOrg` through `app.inject`. `sf exfil ui` wires in the real ones.
+- `createApp(deps)` is a Fastify app with injectable dependencies (tokens, connect, listOrgs, login, openFolder, runExport), so tests use `FakeOrg` through `app.inject`. The test `setup()` claims a session with the printed launch token, like the browser does. `sf exfil ui` wires in the real ones.
 - Security rules (do not weaken; `app.test.ts` covers each, and switching any off fails the tests):
   - Listen on `127.0.0.1` only.
   - The Host header must be `127.0.0.1:<port>` or `localhost:<port>`, for static files too.
   - A foreign `Origin` is rejected.
-  - `/api/*` needs `Authorization: Bearer <token>`, compared in constant time.
-  - The token comes from the URL fragment, never a query string, and the SSE stream also uses the header (`fetch`, not `EventSource`).
+  - Deny by default: every request needs a session token except GET/HEAD of a non-`/api` path (the static UI), judged on the percent-decoded path. All API routes are registered inside one Fastify plugin (`prefix: '/api'`) whose own `onRequest` hook checks the token for every matched route, so `/%61pi/…` can't skip it. Never check `req.url` as a string.
+  - Tokens: `sf exfil ui` makes two launch tokens (`SessionTokens`, `server/sessions.ts`). The browser opener's link is single-use, because it sits in process command lines; the printed link is reusable. `POST /api/session/claim` (identified by `req.routeOptions.url`) exchanges a launch token for a session token, and only session tokens may call anything else. All compared in constant time.
+  - Tokens arrive in the URL fragment, never a query string. The UI's `session.ts` claims and keeps the session token in sessionStorage, and the SSE stream also uses the header (`fetch`, not `EventSource`).
+  - `POST /api/runs/current/open-folder` opens only the current run's output folder. Never accept a path to open (on macOS `open X.app` launches it).
   - Strict CSP, so no inline scripts or `<style>` tags in the UI. React `style` props are fine.
 - `RunManager`: one run per session, a numbered event buffer for replay (`?after=` / `Last-Event-ID`), pause (aborts the run, leaving it paused) and resume (re-runs the same config, `forceFresh: false`). The password stays in memory only while the run could resume.
 - `planExport(cfg, deps)` (engine) is the Review screen's data, and `runExport` calls it. `checkBudget`'s verdict comes back as `budgetProblem`.
@@ -191,3 +196,5 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
 - `main` has two rulesets. **Protect main** blocks force pushes and deletion for everyone, with no bypass. **Main via PR** requires a PR whose three `check (<os>)` CI jobs pass, and repo admins can bypass it, so the local merge-and-push workflow still works.
 - Only merge commits are allowed on GitHub (squash and rebase merging are off).
 - Commits use the GitHub noreply email (set in this repo's git config). History was rewritten once, before going public, to remove a personal email. Don't commit with a personal address.
+- CI actions are pinned to commit SHAs (with a `# vX.Y.Z` comment), and checkout doesn't persist credentials. `.github/dependabot.yml` proposes action updates only, after a 14-day cooldown. npm updates stay manual: at least two weeks old, with the published diff reviewed (`npm diff`), the same publisher, and only the intended package moved in the lockfile.
+- Accepted audit advisories (unreachable `glob`/`minimatch` under archiver-utils) are listed in SECURITY.md.

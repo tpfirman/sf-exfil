@@ -40,7 +40,8 @@ sf exfil ui -o myOrg     # with an org preselected
 The UI walks through choosing an org (or logging in to a new one), choosing objects, options, where to save, a review, live progress with pause/resume, and a report.
 - The Review screen shows the estimated API calls before anything runs, and refuses to start if the export wouldn't fit your org's remaining allowance.
 - Choices can be saved as profiles (`~/.sf-exfil/profiles`), which `sf exfil run --profile` also accepts.
-- The server listens on `127.0.0.1` only, and the link it prints carries a private session token, so keep that link to yourself.
+- The server listens on `127.0.0.1` only. Keep the link it prints to yourself: it opens a session.
+- The link that opens your browser works only once. If you close the tab, open the link printed in the terminal.
 - Press Ctrl+C to stop. A running export pauses first and can be resumed later.
 
 ### Command line
@@ -83,7 +84,7 @@ Other `sf exfil run` options:
 
 ### Outputs
 
-Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or Destination in the UI).
+Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or Destination in the UI). Everything an export writes is readable only by you.
 
 - **DuckDB / SQLite**: one database file (`<alias>.duckdb` or `<alias>.sqlite`). Each run replaces the tables in place. The file also contains:
   - `_runs`: run history
@@ -92,6 +93,7 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
   - `_fields`: the fields that were exported or skipped, and why
   - `_files` and `_file_links`: when files are included
 - **CSV zip**: a dated snapshot (`<alias>-<date>.zip`) with one CSV per object plus the same metadata tables, `manifest.json` and `files/`.
+  - Cells that a spreadsheet would run as a formula (text starting with `=`, `+`, `-`, `@`, a tab or a carriage return, but not plain numbers) get a leading `'`, so opening the CSV in Excel, LibreOffice or Google Sheets can't run data from the org. Use DuckDB or SQLite if you need the exact values.
 - **Files**: `files/<ContentDocumentId>/<VersionId>_<name>`, with Notes saved as `.html` and Attachments under `files/Attachment/<ParentId>/`. The MD5 is checked against Salesforce's checksum, and a SHA-256 is recorded too.
 - **Manifest**: `<alias>.manifest.json` beside the output (unencrypted runs) lists expected and exported counts per object, the queries used, skipped fields, warnings and the API calls used.
 - **Encryption** (`--encrypt`):

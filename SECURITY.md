@@ -4,7 +4,7 @@ sf-exfil handles access to Salesforce orgs and exports of business data. Please 
 
 ## Design guarantees
 
-- **Read-only.** Every Salesforce request passes through an allowlist (`SafeConnection`). Anything that could create, update or delete org data is rejected before it is sent, and unit tests cover this.
+- **Read-only.** Every Salesforce request passes through an allowlist (`SafeConnection`). Anything that could create, update or delete org data is rejected before it is sent, as are SOQL clauses that write metadata (`UPDATE VIEWSTAT`, `FOR VIEW` and the like). Unit tests cover this.
 - **Tokens stay in memory.** Access tokens come from the sf CLI at run start and are never written to journals, manifests, logs or profiles.
 - **The local UI server** (`sf exfil ui`) is reachable only from this computer. See below.
 - **No telemetry.** Nothing is sent anywhere except to your Salesforce org.
@@ -15,16 +15,37 @@ sf-exfil handles access to Salesforce orgs and exports of business data. Please 
 `sf exfil ui` starts a web server so the browser UI can drive exports. The threats are other machines on the network, other websites open in your browser, and other users on the same computer.
 
 - **Binding:** the server listens on `127.0.0.1` only, so other machines can't connect.
-- **Session token:**
-  - A fresh 32-byte random token is generated for each `sf exfil ui` run.
-  - It travels in the URL fragment (`#t=…`), which browsers never send to servers or put in logs. The app then sends it in an `Authorization` header and clears it from the address bar.
-  - Every `/api` request without it is rejected, and the check takes the same time whatever the token.
-  - Other local users would need this token, so treat the printed link like a password.
+- **Launch and session tokens:**
+  - Each `sf exfil ui` run creates two random 32-byte **launch tokens**. One is in the link it opens in your browser; the other is in the link it prints in the terminal.
+  - A link carries its token in the URL fragment (`#t=…`), which browsers never send to servers or put in logs.
+  - The page exchanges the launch token for a fresh **session token** (`POST /api/session/claim`), keeps it in the tab (sessionStorage) and clears the address bar. A launch token can do nothing else.
+  - The browser-opened link works **once**. Its token is passed to `xdg-open`, `open` or `explorer.exe`, so it appears in process command lines that other local users may read; once the page has claimed it, it is useless. The printed link stays in your terminal and can be reused to reopen a closed tab, so treat it like a password.
+  - Tokens are compared in constant time.
+- **Deny by default:** every request needs a session token except fetching the UI's own static files. All API routes sit behind a check that runs on the route the server matched, so spelling a path differently (for example percent-encoding it) can't skip it.
 - **Host and Origin checks:** a request must name `127.0.0.1:<port>` or `localhost:<port>` as its Host, which blocks DNS-rebinding attacks. A request with any other `Origin` is rejected, so other websites can't drive the API. There is no CORS.
 - **Headers:** a strict Content-Security-Policy (same origin only, no inline script), `X-Frame-Options: DENY` and `no-referrer`.
-- **What the API can do locally:** list folder names (never files) for the folder picker, create a folder, open a folder in your file manager, and read and write profiles in `~/.sf-exfil/profiles`. Everything it does in Salesforce goes through the same read-only allowlist as the CLI.
+- **What the API can do locally:** list folder names (never files) for the folder picker, create a folder, open the current export's output folder in your file manager (no other path), and read and write profiles in `~/.sf-exfil/profiles`. Everything it does in Salesforce goes through the same read-only allowlist as the CLI.
 - **Encryption passwords** are sent to the local server once, held in memory only while an export might still need them (a paused run), and never returned, logged or saved.
+
+## Outputs
+
+- **Private to you:** an export runs with a umask of `077`. The output folder (when sf-exfil creates it), databases and their journal files, CSV parts, downloaded files and the manifest can't be read by other users on the same computer. A database updated in place is made private again even if an older version left it readable. Folders you already had keep their permissions.
+- **CSV and spreadsheets:** org data can come from outsiders (web forms, email-to-case, community users). CSV cells that would run as a spreadsheet formula get a leading `'`, so opening an export in Excel, LibreOffice or Google Sheets can't run them. The manifest records this (`csvFormulasEscaped`). The database writers keep exact values.
 
 ## Known limitation: plaintext while a run is in progress
 
-With encryption enabled, the *final* outputs are encrypted. While a run is in progress, however, CSV staging parts (CSV output) and downloaded files are written unencrypted under the output folder (`.sf-exfil/` and `files/`). They are removed when the run completes. Use a private output folder on an encrypted disk if this matters to you.
+With encryption enabled, the *final* outputs are encrypted. While a run is in progress, however, CSV staging parts (CSV output) and downloaded files are written unencrypted under the output folder (`.sf-exfil/` and `files/`).
+
+- They are readable only by you (see Outputs), and the CLI and UI warn about this when an encrypted run starts.
+- They are deleted when the run completes, but deleting doesn't overwrite them, so they can be recovered from the disk until that space is reused.
+- **For sensitive data, use an output folder on an encrypted disk.**
+
+## Dependency audit exceptions
+
+`pnpm audit --prod` reports these advisories. Neither code path is reachable from sf-exfil, and the fixes need a major-version jump in a package we don't control, so they are accepted for now:
+
+| Package | Via | Why it isn't reachable |
+|---|---|---|
+| `glob` 10, `minimatch` 9 | `archiver` → `archiver-utils` | archiver's globbing is only used with fixed paths that sf-exfil builds itself, never user-supplied patterns. |
+
+Patch-level fixes are applied with `pnpm.overrides` once the fixed release is at least two weeks old and its published diff has been reviewed.
