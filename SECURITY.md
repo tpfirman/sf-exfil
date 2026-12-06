@@ -48,4 +48,6 @@ With encryption enabled, the *final* outputs are encrypted. While a run is in pr
 |---|---|---|
 | `glob` 10, `minimatch` 9 | `archiver` → `archiver-utils` | archiver's globbing is only used with fixed paths that sf-exfil builds itself, never user-supplied patterns. |
 
+Two more advisories have patch-level fixes that are still inside the two-week waiting period: `minimatch` 11 (via `@fastify/static` → `glob`, fixed in 11.0.10) and `websocket-driver` (via `@salesforce/core`'s streaming client, fixed in 0.8.3; the advisories affect websocket servers, and sf-exfil only uses it as a client). They will be overridden once eligible.
+
 Patch-level fixes are applied with `pnpm.overrides` once the fixed release is at least two weeks old and its published diff has been reviewed.

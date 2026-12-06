@@ -97,13 +97,19 @@ Tests sit next to the code (`*.test.ts`, `*.test.tsx`). The engine's test helper
 
 ## Rules for every change
 
-- **Read-only is non-negotiable.** Every Salesforce request goes through `SafeConnection` and its allowlist (`packages/engine/src/safe/allowlist.ts`). Never import jsforce or `Connection` outside `packages/engine/src/auth`; ESLint enforces this. If you add an endpoint to the allowlist, add tests to `allowlist.test.ts` that try its write variants and see them blocked.
+- **Read-only is non-negotiable.** Every Salesforce request goes through `SafeConnection` and its allowlist (`packages/engine/src/safe/allowlist.ts`). Never import jsforce or `Connection`, or call `getConnection()`, outside `packages/engine/src/auth`; ESLint enforces this. If you add an endpoint to the allowlist, add tests to `allowlist.test.ts` that try its write variants and see them blocked.
 - **Tokens and passwords stay in memory.** Never write access tokens or encryption passwords to files, logs, profiles, manifests or error messages.
 - **No org data in the repo.** Fixtures must be synthetic or scrubbed. Use obvious fakes such as `00D000000000000AAA`, `user@example.com` and `https://example.my.salesforce.com`.
 - **No telemetry.** Nothing may be sent anywhere except to the user's own org.
 - **New writers** (output formats) must pass the shared contract suite in `packages/engine/src/writers/contract.test.ts`. Adding a factory to `writers/registry.ts` runs it automatically.
-- **Local UI server:** don't weaken its security checks (localhost only, Host and Origin checks, session token). The tests in `packages/plugin/src/server/app.test.ts` cover each one.
-- **Dependencies:** pin exact versions (the repo's `.npmrc` does this) and choose a release that is at least two weeks old. Explain in the pull request why a new dependency is needed.
+- **Output files stay private.** Exports run with a umask of `077`. Folders the tool creates are `0700` and files `0600`; never loosen a mode or chmod a folder the user already had.
+- **Local UI server:** don't weaken its security checks: localhost only, Host and Origin checks, deny by default, and launch tokens that can only be exchanged for a session token. Register new API routes inside the `/api` plugin in `app.ts` so its token check covers them, and never check `req.url` as a string. The tests in `packages/plugin/src/server/app.test.ts` cover each check.
+- **Dependencies:** avoid new ones where you can. Pin exact versions (the repo's `.npmrc` does this) and choose a release that is at least two weeks old. Before adding or bumping a package:
+  - review its published diff (`npm diff --diff=<pkg>@<old> --diff=<pkg>@<new>`)
+  - check that the publisher hasn't changed and that no install scripts or new dependencies appeared
+  - check that only the intended package moved in `pnpm-lock.yaml`
+
+  Explain in the pull request why a new dependency is needed. Install scripts stay disabled (`onlyBuiltDependencies: []`). GitHub Actions are pinned to commit SHAs.
 
 ## Licence
 

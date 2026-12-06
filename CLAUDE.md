@@ -157,9 +157,11 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
   - Leftover Trailhead validation rules in an org can block cleanup.
   - Notes need Setup > Notes Settings.
 - [x] M2 UI: `sf exfil ui`, the server, and the React wizard (org, data, options, destination, review, progress, report).
+- [x] Security review fixes (2026-12-06): route-scoped token check, launch/session tokens, scoped open-folder, CSV formula escaping, private output permissions, SOQL clause guard, `getConnection` lint rule, SHA-pinned actions.
 - [ ] Still to do:
   - A custom object with compound, currency and time fields in the seed
   - Phase 0 auth and refresh spikes
+  - `pnpm.overrides` for `minimatch` 11.0.10 (from 2026-12-14) and `websocket-driver` 0.8.3 (from 2026-12-15), after `npm diff` review, a publisher check and a lockfile check. Then remove them from SECURITY.md's pending note.
 
 ## Local UI server (packages/plugin/src/server)
 - `createApp(deps)` is a Fastify app with injectable dependencies (tokens, connect, listOrgs, login, openFolder, runExport), so tests use `FakeOrg` through `app.inject`. The test `setup()` claims a session with the printed launch token, like the browser does. `sf exfil ui` wires in the real ones.
