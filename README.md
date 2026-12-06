@@ -99,6 +99,7 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
   - SQLite: SQLCipher v4
   - DuckDB: native encryption
   - Downloaded files: an AES-256 `<name>-files.zip` alongside the database
+  - **While a run is in progress**, CSV parts and downloaded files are unencrypted in the output folder. They are private to you and deleted when the run finishes, but deleted files can be recovered from the disk. For sensitive data, use an output folder on an encrypted disk.
 
 ### Safety
 

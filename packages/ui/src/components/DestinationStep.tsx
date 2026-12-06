@@ -100,7 +100,13 @@ export function DestinationStep(props: {
             </Field>
           </div>
         ) : null}
-        {value.encrypt ? <Alert kind="info">While the export runs, parts of the output are plaintext in the output folder. They are removed when it finishes.</Alert> : null}
+        {value.encrypt ? (
+          <Alert kind="warning" title="Plaintext while the export runs">
+            Until the export finishes, {value.writer === 'csv-zip' ? 'CSV parts and downloaded files' : 'downloaded files'} sit unencrypted in the output
+            folder. They are only visible to you, and they are deleted at the end, but deleted files can be recovered from the disk. For sensitive
+            data, choose a folder on an encrypted disk.
+          </Alert>
+        ) : null}
       </div>
 
       {picking ? (

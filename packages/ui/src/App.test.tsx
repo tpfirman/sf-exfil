@@ -114,6 +114,8 @@ describe('UI wizard', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: /SQLite/ }));
     fireEvent.click(screen.getByLabelText(/Encrypt the output/));
+    expect(screen.getByText(/Plaintext while the export runs/)).toBeTruthy();
+    expect(screen.getByText(/encrypted disk/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'correct horse' } });
     fireEvent.change(screen.getByLabelText('Repeat password'), { target: { value: 'correct horsE' } });
     for (const b of screen.getAllByRole('button', { name: /Next: review/ })) expect((b as HTMLButtonElement).disabled).toBe(true);
