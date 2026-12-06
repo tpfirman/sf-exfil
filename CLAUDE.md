@@ -193,7 +193,7 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
 - SQLite writes about 210k rows/s, DuckDB about 150k rows/s and CSV zip about 195k rows/s; commits take well under a second. Salesforce download speed will be the bottleneck, not the writers.
 
 ## Open questions / notes
-- Publishing: the plugin depends on `@sf-exfil/engine` (a private workspace package). Before publishing, either bundle the engine into the plugin or publish it under a scope. Decide before the first release.
+- Distribution: for now sf-exfil is installed from source only (clone, `pnpm build`, `sf plugins link packages/plugin`), as the README says. Both packages stay `"private": true` so nothing is published by accident. Publishing to npm (bundling the engine into the plugin or publishing it under a scope, a release workflow with trusted publishing, claiming the npm name) is deferred.
 
 ## Repository (public)
 - `main` has two rulesets. **Protect main** blocks force pushes and deletion for everyone, with no bypass. **Main via PR** requires a PR whose three `check (<os>)` CI jobs pass, and repo admins can bypass it, so the local merge-and-push workflow still works.

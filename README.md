@@ -9,7 +9,7 @@
 - Writes to **zipped CSV**, **DuckDB** or **SQLite**, with optional encryption.
 - Exports Files (ContentVersion), Attachments and Notes, with checksums.
 
-> Status: early development (pre-release). Not yet published.
+> Status: early development (pre-release). Install it from source (below); it is not published to npm.
 
 ## Prerequisites
 
@@ -20,13 +20,20 @@
 
 ## Install
 
-sf-exfil is not published yet. When it is:
+sf-exfil is installed from source. It is **not on npm**: a package named `sf-exfil` there is not from this project.
+
+You need Node.js 22 or later, pnpm 10 (`corepack enable` provides it), git and the Salesforce CLI.
 
 ```sh
-sf plugins install sf-exfil
+git clone https://github.com/tpfirman/sf-exfil.git
+cd sf-exfil
+pnpm install --frozen-lockfile
+pnpm build
+sf plugins link packages/plugin
+sf exfil diag        # checks that the plugin and its native modules load
 ```
 
-The plugin is not signed: Salesforce only accepts plugin signatures hosted on its own domains, so no third-party plugin can be. You will be asked to confirm the install once. To skip the prompt, add the plugin to the allowlist with `sf plugins trust allowlist add --name sf-exfil`. Releases are published with npm provenance, which ties each package to its source commit.
+`sf plugins link` runs the plugin from your clone, so there is no signature prompt. To update, run `git pull`, `pnpm install --frozen-lockfile` and `pnpm build` again. To remove it, run `sf plugins unlink sf-exfil`.
 
 ## Usage
 
