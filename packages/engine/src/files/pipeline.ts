@@ -14,7 +14,8 @@ import { runPool } from '../runner/pool.js';
 import { BUDGET_OVERHEAD } from '../planner/plan.js';
 import type { FilesStage, FilesStageContext } from '../runner/run.js';
 import { downloadBlob } from './download.js';
-import { safeFileName, withExtension } from './naming.js';
+import { insideDir, safeFileName, withExtension } from './naming.js';
+import { isSalesforceId } from '../util/sf-id.js';
 
 export type FileItem = {
   id: string;
@@ -70,18 +71,25 @@ function attachmentAllowed(name: string, cfg: FilesConfig): boolean {
   return true;
 }
 
-async function* listContentVersions(conn: SafeConnection, cfg: FilesConfig, signal?: AbortSignal): AsyncGenerator<FileItem> {
+/** Rows whose IDs don't look like Salesforce IDs; never downloaded, because IDs become folder names. */
+type Rejected = { count: number };
+
+async function* listContentVersions(conn: SafeConnection, cfg: FilesConfig, rejected: Rejected, signal?: AbortSignal): AsyncGenerator<FileItem> {
   const where = contentVersionFilter(cfg);
   for await (const item of readRestKeyset(conn, { object: 'ContentVersion', fields: CV_FIELDS, ...(where ? { where } : {}), signal })) {
     for (const r of item.batch.rows) {
       const [id, docId, title, pathOnClient, ext, fileType, size, checksum] = r;
+      if (!isSalesforceId(id) || !isSalesforceId(docId)) {
+        rejected.count++;
+        continue;
+      }
       const isNote = fileType === 'SNOTE';
       const base = isNote ? withExtension(title ?? 'note', 'html') : withExtension(pathOnClient?.split(/[\\/]/).pop() || title || 'file', ext);
       const name = safeFileName(base);
       yield {
-        id: id as string,
+        id,
         object: 'ContentVersion',
-        groupId: docId as string,
+        groupId: docId,
         title: title ?? '',
         fileType: fileType ?? null,
         size: size === null || size === undefined ? null : Number(size),
@@ -93,16 +101,20 @@ async function* listContentVersions(conn: SafeConnection, cfg: FilesConfig, sign
   }
 }
 
-async function* listAttachments(conn: SafeConnection, cfg: FilesConfig, signal?: AbortSignal): AsyncGenerator<FileItem> {
+async function* listAttachments(conn: SafeConnection, cfg: FilesConfig, rejected: Rejected, signal?: AbortSignal): AsyncGenerator<FileItem> {
   const where = cfg.maxSizeBytes !== undefined ? `BodyLength <= ${Math.trunc(cfg.maxSizeBytes)}` : undefined;
   for await (const item of readRestKeyset(conn, { object: 'Attachment', fields: ATT_FIELDS, ...(where ? { where } : {}), signal })) {
     for (const r of item.batch.rows) {
       const [id, parentId, name, , size] = r;
+      if (!isSalesforceId(id) || !isSalesforceId(parentId)) {
+        rejected.count++;
+        continue;
+      }
       if (!attachmentAllowed(name ?? '', cfg)) continue;
       yield {
-        id: id as string,
+        id,
         object: 'Attachment',
-        groupId: parentId as string,
+        groupId: parentId,
         title: name ?? '',
         fileType: extOf(name ?? '') || null,
         size: size === null || size === undefined ? null : Number(size),
@@ -155,8 +167,15 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
     }
 
     const items: FileItem[] = [];
-    for await (const it of listContentVersions(conn, fcfg, signal)) items.push(it);
-    if (fcfg.attachments !== false) for await (const it of listAttachments(conn, fcfg, signal)) items.push(it);
+    const rejected: Rejected = { count: 0 };
+    for await (const it of listContentVersions(conn, fcfg, rejected, signal)) items.push(it);
+    if (fcfg.attachments !== false) for await (const it of listAttachments(conn, fcfg, rejected, signal)) items.push(it);
+    if (rejected.count > 0) {
+      emit({
+        type: 'warning',
+        message: `${rejected.count} file record(s) had IDs that are not valid Salesforce IDs and were not downloaded.`,
+      });
+    }
 
     // One call per download plus the link queries; refuse up front rather than stall at the floor.
     const toDownload = items.filter((it) => journal.file(it.id)?.status !== 'done').length;
@@ -199,7 +218,9 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
           return;
         }
         try {
-          const r = await downloadBlob(conn, it.blobPath, path.join(outDir, ...it.relPath.split('/')), {
+          const dest = insideDir(outDir, it.relPath);
+          if (!dest) throw new ApiError(400, 'INVALID_PATH', 'The file path would fall outside the output folder.', it.blobPath);
+          const r = await downloadBlob(conn, it.blobPath, dest, {
             signal,
             ...(opts.sleep ? { sleep: opts.sleep } : {}),
           });

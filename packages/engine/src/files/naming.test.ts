@@ -1,5 +1,6 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { safeFileName, withExtension } from './naming.js';
+import { insideDir, safeFileName, withExtension } from './naming.js';
 
 describe('safeFileName', () => {
   it.each([
@@ -23,5 +24,18 @@ describe('safeFileName', () => {
     expect(withExtension('notes', 'html')).toBe('notes.html');
     expect(withExtension('a.PDF', 'pdf')).toBe('a.PDF');
     expect(withExtension('a', null)).toBe('a');
+  });
+});
+
+describe('insideDir', () => {
+  const root = path.resolve('/out/acme');
+  it('resolves paths inside the root', () => {
+    expect(insideDir(root, 'files/069000000000000001/068000000000000001_a.pdf')).toBe(path.join(root, 'files', '069000000000000001', '068000000000000001_a.pdf'));
+  });
+  it.each(['../x', 'files/../../x', 'files/../../../home/u/.config/autostart/x.desktop', '..', '', '.', 'files/..'])('rejects %j', (rel) => {
+    expect(insideDir(root, rel)).toBeNull();
+  });
+  it('keeps a leading slash inside the root', () => {
+    expect(insideDir(root, '/etc/passwd')).toBe(path.join(root, 'etc', 'passwd'));
   });
 });

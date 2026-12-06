@@ -134,6 +134,22 @@ describe('files pipeline', () => {
     expect(cv.columns.map((c) => c.name)).not.toContain('VersionData');
   });
 
+  it('never writes outside the output folder when the org sends hostile IDs', async () => {
+    const { o, downloads } = org();
+    const cv = o.objects.get('ContentVersion');
+    cv?.records.push({ Id: '068000000000000006', ContentDocumentId: '../../../evil', Title: 'x', PathOnClient: 'x.desktop', FileExtension: 'desktop', FileType: 'UNKNOWN', ContentSize: 1, Checksum: null, IsLatest: true });
+    cv?.records.push({ Id: '../068000000000007', ContentDocumentId: '069000000000000005', Title: 'y', PathOnClient: 'y.txt', FileExtension: 'txt', FileType: 'TEXT', ContentSize: 1, Checksum: null, IsLatest: true });
+    o.objects.get('Attachment')?.records.push({ Id: '00P000000000000002', ParentId: '../../escape', Name: 'z.txt', ContentType: 'text/plain', BodyLength: 1 });
+    const r = await runExport(cfg(), deps(o));
+    expect(r.status).toBe('complete');
+    expect(downloads).not.toContain('068000000000000006');
+    expect(downloads).not.toContain('00P000000000000002');
+    expect(r.manifest.warnings.join(' ')).toMatch(/3 file record\(s\) had IDs that are not valid/);
+    // Nothing appeared beside or above the output folder.
+    expect((await readdir(dir)).sort()).toEqual(['cache', 'out']);
+    expect(r.manifest.files?.downloaded).toBe(4);
+  });
+
   it('applies type and size filters', async () => {
     const { o, downloads } = org();
     await runExport(cfg({ files: { enabled: true, includeTypes: ['pdf'], attachments: false } }), deps(o));
