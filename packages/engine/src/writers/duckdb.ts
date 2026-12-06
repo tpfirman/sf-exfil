@@ -1,5 +1,6 @@
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { makePrivate, PRIVATE_DIR } from '../util/private-fs.js';
 import { type DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
 import type { Cell, RecordBatch } from '../query/source.js';
 import { duckdb, logicalType, quoteIdent, quoteLiteral } from './type-mapper.js';
@@ -129,7 +130,9 @@ export class DuckDbWriter implements Writer {
   }
 
   public async open(): Promise<void> {
-    await mkdir(this.ctx.outDir, { recursive: true });
+    await mkdir(this.ctx.outDir, { recursive: true, mode: PRIVATE_DIR });
+    // Updated in place: an older run may have left the file readable by others.
+    await makePrivate(this.outputPath);
     this.#instance = await DuckDBInstance.create(':memory:');
     const c = await this.#instance.connect();
     const key = this.ctx.password ? ` (ENCRYPTION_KEY ${quoteLiteral(this.ctx.password)})` : '';
@@ -194,6 +197,7 @@ export class DuckDbWriter implements Writer {
     await m.run();
     await c.run('CHECKPOINT');
     await this.dispose();
+    await makePrivate(`${this.outputPath}.wal`);
     const outputs = [this.outputPath];
     if (input.filesDir && this.ctx.password) {
       const filesZip = path.join(this.ctx.outDir, `${this.ctx.baseName}-files.zip`);

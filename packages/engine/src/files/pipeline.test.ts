@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -104,6 +104,19 @@ describe('files pipeline', () => {
     expect(await readFile(path.join(out, 'files/069000000000000001/068000000000000001_Report.pdf'), 'utf8')).toBe('PDF v2 bytes');
     expect(await readFile(path.join(out, 'files/069000000000000002/068000000000000003_Call notes.html'), 'utf8')).toContain('<b>notes</b>');
     expect(await readFile(path.join(out, 'files/Attachment/001000000000000001/00P000000000000001_contract.docx'), 'utf8')).toBe('legacy attachment body');
+    if (process.platform !== 'win32') {
+      // File names can be sensitive, so the folders are private as well as the files.
+      const walk = async (d: string): Promise<string[]> => {
+        const found = [`${path.relative(out, d) || '.'}/ ${((await stat(d)).mode & 0o777).toString(8)}`];
+        for (const e of await readdir(d, { withFileTypes: true })) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) found.push(...(await walk(p)));
+          else found.push(`${path.relative(out, p)} ${((await stat(p)).mode & 0o777).toString(8)}`);
+        }
+        return found;
+      };
+      for (const entry of await walk(path.join(out, 'files'))) expect(entry).toMatch(entry.includes('/ ') ? / 700$/ : / 600$/);
+    }
 
     expect(r.manifest.files).toMatchObject({ count: 5, downloaded: 4, failed: 1, checksumMatches: 2, checksumMismatches: 1 });
     expect(r.manifest.files?.failures[0]?.id).toBe('068000000000000005');

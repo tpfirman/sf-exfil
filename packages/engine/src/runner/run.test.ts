@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -86,6 +86,34 @@ describe('runExport', () => {
     await expect(stat(path.join(dir, 'out', '.sf-exfil'))).rejects.toThrow();
     expect(r.outputs).toContain(path.join(dir, 'out', 'export.manifest.json'));
     expect(events.some((e) => e.type === 'plan')).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps outputs private to the user', async () => {
+    const mode = async (p: string) => ((await stat(p)).mode & 0o777).toString(8);
+    const umaskBefore = process.umask(0o022);
+    try {
+      const out = path.join(dir, 'out');
+      expect((await runExport(cfg(), deps(org()))).status).toBe('complete');
+      expect(await mode(out)).toBe('700');
+      expect(await mode(path.join(out, 'export.sqlite'))).toBe('600');
+      expect(await mode(path.join(out, 'export.manifest.json'))).toBe('600');
+      expect(process.umask()).toBe(0o022);
+
+      // An output an older version left readable is made private when it's updated in place.
+      await chmod(path.join(out, 'export.sqlite'), 0o644);
+      await chmod(path.join(out, 'export.manifest.json'), 0o644);
+      expect((await runExport(cfg(), deps(org()))).status).toBe('complete');
+      expect(await mode(path.join(out, 'export.sqlite'))).toBe('600');
+      expect(await mode(path.join(out, 'export.manifest.json'))).toBe('600');
+
+      const duck = path.join(dir, 'duck');
+      expect((await runExport(cfg({ writer: 'duckdb', outDir: duck }), deps(org()))).status).toBe('complete');
+      expect(await mode(duck)).toBe('700');
+      for (const f of await readdir(duck)) expect(`${f}: ${await mode(path.join(duck, f))}`).toBe(`${f}: 600`);
+      expect(process.umask()).toBe(0o022);
+    } finally {
+      process.umask(umaskBefore);
+    }
   });
 
   it('exports to csv-zip and DuckDB', async () => {

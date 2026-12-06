@@ -1,4 +1,4 @@
-import { rm, writeFile } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { OrgInfo } from '../auth/org.js';
@@ -11,6 +11,7 @@ import type { SObjectDescribe } from '../discovery/types.js';
 import { ApiError, ApiLimitError, AuthError, CancelledError, SfExfilError, WriteBlockedError } from '../errors.js';
 import { isRetryable } from '../http/retry.js';
 import { type OrgLimits, readLimits, SafetyFloor } from '../limits/limits.js';
+import { withPrivateUmask, writePrivateFile } from '../util/private-fs.js';
 import { CSV_FORMULA_NOTE, LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
 import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, type PlanOptions, planObject } from '../planner/plan.js';
 import { BulkJobExpiredError, readBulk } from '../query/bulk2.js';
@@ -267,7 +268,15 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps): Promise<Export
   }
 }
 
-export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
+/**
+ * Run an export. Everything it creates (output folder, databases and their WAL files, CSV parts,
+ * downloaded files, manifest) is private to the user: other local users can't read it.
+ */
+export function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
+  return withPrivateUmask(() => runExportPrivate(cfg, deps));
+}
+
+async function runExportPrivate(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
   const { conn, org, signal } = deps;
   const emit = deps.onEvent ?? (() => {});
   const now = deps.now ?? (() => new Date());
@@ -445,7 +454,7 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
       manifest.outputs = outputs;
       if (!cfg.encrypt) {
         const mf = path.join(outDir, `${cfg.baseName}.manifest.json`);
-        await writeFile(mf, JSON.stringify(manifest, null, 2));
+        await writePrivateFile(mf, JSON.stringify(manifest, null, 2));
         manifest.outputs.push(mf);
       }
       journal.setRunStatus(status);
