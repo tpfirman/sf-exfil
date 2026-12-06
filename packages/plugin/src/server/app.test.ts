@@ -63,6 +63,56 @@ describe('local server security', () => {
     expect((await app.inject({ url: '/api/session', headers: { host: HOST, authorization: `Bearer ${TOKEN}x` } })).statusCode).toBe(401);
   });
 
+  it('requires the token however the /api path is spelled (percent-encoding)', async () => {
+    const { app, openFolder } = setup();
+    await mkdir(path.join(dir, 'Backups'));
+    const prefixes = ['/%61pi', '/%61%70%69', '/ap%69', '/%41PI', '/%2561pi', '/a%70i'];
+    const routes: Array<['GET' | 'POST' | 'PUT' | 'DELETE', string, unknown?]> = [
+      ['GET', '/orgs'],
+      ['GET', `/fs/list?path=${encodeURIComponent(dir)}`],
+      ['PUT', '/profiles/evil', { profile: {} }],
+      ['DELETE', '/profiles/evil'],
+      ['POST', '/runs', { org: 'dev', profile: profile() }],
+      ['POST', '/open-folder', { path: path.join(dir, 'Backups') }],
+    ];
+    for (const prefix of prefixes) {
+      for (const [method, route, payload] of routes) {
+        const r = await app.inject({ method, url: `${prefix}${route}`, headers: { host: HOST }, ...(payload !== undefined ? { payload: payload as object } : {}) });
+        expect([400, 401, 404], `${method} ${prefix}${route} -> ${r.statusCode}`).toContain(r.statusCode);
+      }
+    }
+    expect((await app.inject({ url: '/%zzpi/orgs', headers: { host: HOST } })).statusCode).toBe(400);
+    expect(openFolder).not.toHaveBeenCalled();
+    await expect(readFile(path.join(dir, '.sf-exfil', 'profiles', 'evil.json'))).rejects.toThrow();
+  });
+
+  it('checks the token in each layer on its own (global deny-by-default, and the /api plugin)', async () => {
+    const Fastify = (await import('fastify')).default;
+    const { registerSecurity, requireToken } = await import('./security.js');
+    const ok = (t: string) => t === TOKEN;
+
+    // The /api plugin's hook alone: it runs for the matched route, however the path was spelled.
+    const scoped = Fastify();
+    void scoped.register(
+      async (api) => {
+        api.addHook('onRequest', requireToken(ok));
+        api.get('/orgs', async () => ({ ok: true }));
+      },
+      { prefix: '/api' },
+    );
+    expect((await scoped.inject({ url: '/%61pi/orgs' })).statusCode).toBe(401);
+    expect((await scoped.inject({ url: '/%61pi/orgs', headers: { authorization: `Bearer ${TOKEN}` } })).statusCode).toBe(200);
+
+    // The global hook alone: anything but GET/HEAD of a non-/api path needs the token.
+    const global = Fastify();
+    registerSecurity(global, { isValid: ok, port: () => PORT });
+    global.get('/api/orgs', async () => ({ ok: true }));
+    global.post('/static-ish', async () => ({ ok: true }));
+    expect((await global.inject({ url: '/%61pi/orgs', headers: { host: HOST } })).statusCode).toBe(401);
+    expect((await global.inject({ method: 'POST', url: '/static-ish', headers: { host: HOST } })).statusCode).toBe(401);
+    expect((await global.inject({ url: '/%61pi/orgs', headers: { host: HOST, authorization: `Bearer ${TOKEN}` } })).statusCode).toBe(200);
+  });
+
   it('rejects other Host headers (DNS rebinding) even with the token', async () => {
     const { call } = setup();
     for (const host of ['evil.example.com', `127.0.0.1:${PORT + 1}`, 'localhost', `0.0.0.0:${PORT}`]) {
