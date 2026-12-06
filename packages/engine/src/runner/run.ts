@@ -11,7 +11,7 @@ import type { SObjectDescribe } from '../discovery/types.js';
 import { ApiError, ApiLimitError, AuthError, CancelledError, SfExfilError, WriteBlockedError } from '../errors.js';
 import { isRetryable } from '../http/retry.js';
 import { type OrgLimits, readLimits, SafetyFloor } from '../limits/limits.js';
-import { LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
+import { CSV_FORMULA_NOTE, LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
 import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, type PlanOptions, planObject } from '../planner/plan.js';
 import { BulkJobExpiredError, readBulk } from '../query/bulk2.js';
 import { readRestKeyset } from '../query/rest-keyset.js';
@@ -640,6 +640,7 @@ function buildManifest(i: {
     run: i.run,
     options,
     writer: i.cfg.writer,
+    ...(i.cfg.writer === 'csv-zip' ? { csvFormulasEscaped: true as const } : {}),
     outputs: i.outputs,
     ...(i.perms ? { permissions: { viewAllData: i.perms.viewAllData, apiEnabled: i.perms.apiEnabled } } : {}),
     warnings: i.warnings,
@@ -648,6 +649,6 @@ function buildManifest(i: {
     objects,
     notExported: i.notExported,
     ...(i.filesManifest ? { files: i.filesManifest } : {}),
-    notes: [LIVE_ORG_NOTE],
+    notes: [LIVE_ORG_NOTE, ...(i.cfg.writer === 'csv-zip' ? [CSV_FORMULA_NOTE] : [])],
   };
 }

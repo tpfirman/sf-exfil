@@ -94,9 +94,12 @@ describe('runExport', () => {
     expect([...zip.keys()].sort()).toEqual(['Account.csv', 'Contact.csv', 'Invoice__c.csv', '_fields.csv', '_relationships.csv', 'manifest.json']);
     expect(zip.get('Contact.csv')?.toString().split('\n')[0]).toBe('Id,LastName,Active__c');
     expect(r1.status).toBe('complete');
+    expect(r1.manifest.csvFormulasEscaped).toBe(true);
+    expect(r1.manifest.notes.some((n) => n.includes('formulas'))).toBe(true);
 
     const r2 = await runExport(cfg({ writer: 'duckdb', outDir: path.join(dir, 'duck') }), deps(org()));
     expect(r2.status).toBe('complete');
+    expect(r2.manifest.csvFormulasEscaped).toBeUndefined();
     const t = await readDuckTable(path.join(dir, 'duck', 'export.duckdb'), 'Contact');
     expect(t.rows).toHaveLength(7);
     expect(t.columns.find((c) => c.name === 'Active__c')?.type).toBe('BOOLEAN');

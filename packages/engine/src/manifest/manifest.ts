@@ -38,6 +38,8 @@ export type Manifest = {
   run: { runId: string; startedAt: string; finishedAt: string; status: string; resumed: boolean };
   options: Omit<RunConfig, 'outDir'>;
   writer: string;
+  /** CSV output only: cells that would run as spreadsheet formulas were prefixed with `'`. */
+  csvFormulasEscaped?: true;
   outputs: string[];
   permissions?: Omit<PermissionCheck, 'warnings'>;
   warnings: string[];
@@ -48,6 +50,9 @@ export type Manifest = {
   files?: FilesManifest;
   notes: string[];
 };
+
+export const CSV_FORMULA_NOTE =
+  "CSV cells that start with =, +, -, @, a tab or a carriage return (other than plain numbers) have a leading ' so spreadsheets don't run them as formulas. Use the SQLite or DuckDB writer for exact values.";
 
 export const LIVE_ORG_NOTE =
   'The org was live during the export, so small differences between expected and exported counts are normal (records created or deleted while the export ran).';

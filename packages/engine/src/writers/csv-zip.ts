@@ -19,8 +19,26 @@ import { writeZip, type ZipEntry } from './zip.js';
 
 const PAGE_RE = /^(\d{8})\.csv$/;
 
+/** Characters that make a spreadsheet treat a cell as a formula (CSV/formula injection). */
+const FORMULA_START = /^[=+\-@\t\r]/;
+/** A plain number such as `-5`, `+1.5` or `-2e3`: safe, and must keep its sign. */
+const PLAIN_NUMBER = /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/**
+ * Org data can come from outsiders (Web-to-Lead, email-to-case, community users). A cell like
+ * `=HYPERLINK(...)` would run as a formula when the CSV is opened in a spreadsheet, so such cells get
+ * a leading `'`, which spreadsheets hide. Plain numbers are left alone. The database writers keep
+ * exact values.
+ */
+export function escapeFormula(cell: Cell): Cell {
+  return typeof cell === 'string' && FORMULA_START.test(cell) && !PLAIN_NUMBER.test(cell) ? `'${cell}` : cell;
+}
+
 function csv(rows: Cell[][]): string {
-  return stringify(rows, { cast: { boolean: (b) => (b ? 'true' : 'false') }, record_delimiter: '\n' });
+  return stringify(
+    rows.map((r) => r.map(escapeFormula)),
+    { cast: { boolean: (b) => (b ? 'true' : 'false') }, record_delimiter: '\n' },
+  );
 }
 
 class CsvSink implements ObjectSink {
