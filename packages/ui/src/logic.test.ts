@@ -157,7 +157,7 @@ describe('api client', () => {
 describe('session boot', () => {
   const memory = () => {
     const m = new Map<string, string>();
-    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), m };
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k), m };
   };
   /** A fake server: LAUNCH can be claimed once, for SESSION. */
   const server = () => {
@@ -202,6 +202,19 @@ describe('session boot', () => {
     tab.setItem(SESSION_KEY, 'EARLIER');
     expect((await bootSession({ hash: '#t=LAUNCH', storage: tab, fetchImpl, clearHash: () => {} })).token).toBe('EARLIER');
     expect((await bootSession({ hash: '', storage: memory(), fetchImpl, clearHash: () => {} })).problem).toBe('no-link');
+  });
+
+  it('reports a stolen link and drops the stored session', async () => {
+    const tab = memory();
+    tab.setItem(SESSION_KEY, 'EARLIER');
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ error: 'stolen', kind: 'link-stolen' }), { status: 409 })) as unknown as typeof fetch;
+    expect(await bootSession({ hash: '#t=OPENER', storage: tab, fetchImpl, clearHash: () => {} })).toEqual({
+      token: null,
+      org: null,
+      problem: 'link-stolen',
+    });
+    expect(tab.m.has(SESSION_KEY)).toBe(false);
   });
 
   it('works without storage and survives a network failure', async () => {

@@ -19,7 +19,10 @@ sf-exfil handles access to Salesforce orgs and exports of business data. Please 
   - Each `sf exfil ui` run creates two random 32-byte **launch tokens**. One is in the link it opens in your browser; the other is in the link it prints in the terminal.
   - A link carries its token in the URL fragment (`#t=…`), which browsers never send to servers or put in logs.
   - The page exchanges the launch token for a fresh **session token** (`POST /api/session/claim`), keeps it in the tab (sessionStorage) and clears the address bar. A launch token can do nothing else.
-  - The browser-opened link works **once**. Its token is passed to `xdg-open`, `open` or `explorer.exe`, so it appears in process command lines that other local users may read; once the page has claimed it, it is useless. The printed link stays in your terminal and can be reused to reopen a closed tab, so treat it like a password.
+  - The browser is opened through a **private redirect file** (`~/.sf-exfil/run/ui-<port>-open.html`, mode 0600 in a 0700 folder), the way Jupyter does it. Only the file's path is passed to `xdg-open`, `open` or `explorer.exe`, so the token never appears in a process command line. The file is deleted once the page has loaded, and when the server stops. Sandboxed browsers (Snap, Flatpak) may not be able to read it; the terminal then points you to the printed link.
+  - The browser-opened link works **once**. If its token is ever presented a second time, two parties had it, so sf-exfil treats this as an attack: it closes every session, pauses any running export, and warns in the terminal and the browser.
+  - Each new session is announced in the terminal, so an unexpected one stands out.
+  - The printed link stays in your terminal and can be reused to reopen a closed tab, so treat it like a password.
   - Tokens are compared in constant time.
 - **Deny by default:** every request needs a session token except fetching the UI's own static files. All API routes sit behind a check that runs on the route the server matched, so spelling a path differently (for example percent-encoding it) can't skip it.
 - **Host and Origin checks:** a request must name `127.0.0.1:<port>` or `localhost:<port>` as its Host, which blocks DNS-rebinding attacks. A request with any other `Origin` is rejected, so other websites can't drive the API. There is no CORS.

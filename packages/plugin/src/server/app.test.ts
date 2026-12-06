@@ -89,7 +89,6 @@ describe('local server security', () => {
     const opened = first.json<{ token: string }>().token;
     expect(opened).not.toBe(OPENER);
     expect((await get(opened)).statusCode).toBe(200);
-    expect((await claim(OPENER)).statusCode).toBe(401);
 
     // The printed link can be reused, and each claim gets its own session token.
     const a = (await claim(LAUNCH)).json<{ token: string }>().token;
@@ -102,6 +101,31 @@ describe('local server security', () => {
     expect((await claim(a)).statusCode).toBe(401);
     expect((await claim('nope')).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/api/session/claim', headers: { host: HOST } })).statusCode).toBe(401);
+  });
+
+  it('treats a reused opener link as an attack: every session is closed and the run paused', async () => {
+    const onSessionEvent = vi.fn();
+    const { app, claim, call, runs } = setup({ onSessionEvent });
+    const get = (token: string) => app.inject({ url: '/api/session', headers: { host: HOST, authorization: `Bearer ${token}` } });
+    const intruder = (await claim(OPENER)).json<{ token: string }>().token;
+    expect(onSessionEvent).toHaveBeenLastCalledWith({ type: 'claimed', via: 'opener' });
+    expect((await call('GET', '/api/session')).statusCode).toBe(200);
+    expect(onSessionEvent).toHaveBeenLastCalledWith({ type: 'claimed', via: 'printed' });
+    expect((await call('POST', '/api/runs', { org: 'dev', profile: profile() })).statusCode).toBe(202);
+    expect(runs.snapshot()?.state).toBe('running');
+
+    // The real browser arrives second with the same single-use token.
+    const second = await claim(OPENER);
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toMatchObject({ kind: 'link-stolen' });
+    expect(onSessionEvent).toHaveBeenLastCalledWith({ type: 'link-stolen' });
+    expect((await get(intruder)).statusCode).toBe(401);
+    expect((await call('GET', '/api/session')).statusCode).toBe(401);
+    expect(['pausing', 'paused']).toContain(runs.snapshot()?.state);
+    await runs.settled();
+
+    // The printed link still works, so the user can start over.
+    expect((await claim(LAUNCH)).statusCode).toBe(200);
   });
 
   it('requires the token however the /api path is spelled (percent-encoding)', async () => {

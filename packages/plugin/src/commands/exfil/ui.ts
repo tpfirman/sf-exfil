@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Flags, SfCommand } from '@salesforce/sf-plugins-core';
 import { connectToOrg, listOrgs, stateDir } from '@sf-exfil/engine';
-import { createApp } from '../../server/app.js';
+import { createApp, type SessionEvent } from '../../server/app.js';
+import { removeLaunchFile, writeLaunchFile } from '../../server/launch-file.js';
 import { openWithDesktop, sfLoginWeb } from '../../server/os.js';
 import { newToken } from '../../server/security.js';
 import { SessionTokens } from '../../server/sessions.js';
@@ -25,11 +26,27 @@ export default class Ui extends SfCommand<UiResult> {
 
   public async run(): Promise<UiResult> {
     const { flags } = await this.parse(Ui);
-    // Two launch tokens: the opener's link ends up in process command lines (visible to other local
-    // users), so it works once; the printed link stays in this terminal and can be reused.
+    // Two launch tokens. The opener's link reaches the browser through a private redirect file, never a
+    // command line, and works once; the printed link stays in this terminal and can be reused.
     const openerToken = flags.open ? newToken() : undefined;
     const printedToken = newToken();
     let port = flags.port ?? 0;
+    let launchFile: string | undefined;
+    let openerClaimed = false;
+    const onSessionEvent = (e: SessionEvent) => {
+      if (e.type === 'claimed') {
+        this.log(`Browser session opened (${e.via === 'opener' ? 'the link that opened your browser' : 'the printed link'}).`);
+        if (e.via === 'opener') {
+          openerClaimed = true;
+          if (launchFile) void removeLaunchFile(launchFile);
+        }
+        return;
+      }
+      this.warn(
+        'SECURITY: the link that opened your browser was used twice, so someone else on this computer had it. ' +
+          'All browser sessions were closed and any running export was paused. Press Ctrl+C, check who else is logged in to this computer, then start `sf exfil ui` again.',
+      );
+    };
     const uiDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'ui');
     const { app, runs } = createApp({
       tokens: new SessionTokens({ printed: printedToken, ...(openerToken ? { opener: openerToken } : {}) }),
@@ -43,6 +60,7 @@ export default class Ui extends SfCommand<UiResult> {
       connect: (org) => connectToOrg(org),
       login: sfLoginWeb,
       openFolder: (dir) => openWithDesktop(dir),
+      onSessionEvent,
     });
     await app.listen({ host: '127.0.0.1', port });
     const addr = app.server.address();
@@ -56,7 +74,18 @@ export default class Ui extends SfCommand<UiResult> {
     this.log('Only this computer can reach it. Keep the link private: it opens a session.');
     if (flags.open) this.log('If you close the browser tab, open the link above to come back.');
     this.log('Press Ctrl+C to stop.');
-    if (openerToken) await openWithDesktop(link(openerToken)).catch(() => this.warn('Could not open a browser; open the link above.'));
+    if (openerToken) {
+      try {
+        launchFile = await writeLaunchFile(path.join(stateDir(), 'run'), port, link(openerToken));
+        await openWithDesktop(launchFile);
+        // Sandboxed browsers (Snap, Flatpak) may not be allowed to read the file.
+        setTimeout(() => {
+          if (!openerClaimed) this.log("Browser didn't open the page? Open the link above instead.");
+        }, 20_000).unref();
+      } catch {
+        this.warn('Could not open a browser; open the link above.');
+      }
+    }
 
     await new Promise<void>((resolve) => {
       let stopping = false;
@@ -69,6 +98,7 @@ export default class Ui extends SfCommand<UiResult> {
         }
         void runs
           .settled()
+          .then(() => (launchFile ? removeLaunchFile(launchFile) : undefined))
           .then(() => app.close())
           .then(() => {
             process.off('SIGINT', onSigint);

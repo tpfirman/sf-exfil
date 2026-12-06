@@ -29,7 +29,16 @@ void bootSession({
         <div className="app">
           <main>
             <section className="panel">
-              {problem === 'link-used' ? (
+              {problem === 'link-stolen' ? (
+                <>
+                  <h1>Someone else used your link</h1>
+                  <p>
+                    The link that opened your browser works only once, and it was used twice: someone else on this computer had it. sf-exfil closed
+                    every session and paused any running export. Stop <code>sf exfil ui</code> in the terminal (Ctrl+C), check who else is logged in to
+                    this computer, then start it again.
+                  </p>
+                </>
+              ) : problem === 'link-used' ? (
                 <>
                   <h1>This link has already been used</h1>
                   <p>

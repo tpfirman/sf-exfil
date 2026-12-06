@@ -62,7 +62,11 @@ export type ServerDeps = {
   files?: () => FilesStage;
   tuning?: RunDeps['tuning'];
   now?: () => Date;
+  /** Told about every launch-token claim, so the terminal can show sessions and raise the alarm. */
+  onSessionEvent?: (e: SessionEvent) => void;
 };
+
+export type SessionEvent = { type: 'claimed'; via: 'opener' | 'printed' } | { type: 'link-stolen' };
 
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 
@@ -86,6 +90,9 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
     ...(deps.cacheDir ? { cacheDir: deps.cacheDir } : {}),
     ...(deps.tuning ? { tuning: deps.tuning } : {}),
   });
+
+  // Open event streams, so revoking every session also cuts them off.
+  const streams = new Set<() => void>();
 
   // One connection per org for the session; dropped when its login turns out to be broken.
   const connections = new Map<string, Promise<Connected>>();
@@ -137,9 +144,24 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
 
     // ── Session & orgs ──────────────────────────────────────────────────────────
     api.post('/session/claim', async (req, reply) => {
-      const session = deps.tokens.claim(bearer(req));
-      if (!session) return reply.code(401).send({ error: 'This link has already been used. Use the link printed by `sf exfil ui`.' });
-      return { token: session };
+      const r = deps.tokens.claim(bearer(req));
+      if (r.ok) {
+        deps.onSessionEvent?.({ type: 'claimed', via: r.via });
+        return { token: r.token };
+      }
+      if (r.reason === 'stolen') {
+        // The single-use link was presented twice, so someone else on this computer had it. Shut out
+        // every session (theirs and ours), stop any export, and make the user start over.
+        deps.tokens.revokeAll();
+        for (const end of streams) end();
+        if (runs.snapshot()?.state === 'running') runs.pause();
+        deps.onSessionEvent?.({ type: 'link-stolen' });
+        return reply.code(409).send({
+          error: 'Someone else on this computer used the link that opened your browser. All sessions were closed. Stop `sf exfil ui` and start it again.',
+          kind: 'link-stolen',
+        });
+      }
+      return reply.code(401).send({ error: 'This link is not valid. Use the link printed by `sf exfil ui`.' });
     });
 
     api.get('/session', async () => ({ version: deps.toolVersion, sfCli: deps.sfCli, platform: process.platform }));
@@ -257,7 +279,13 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
       const stop = () => {
         clearInterval(heartbeat);
         unsubscribe();
+        streams.delete(end);
       };
+      const end = () => {
+        stop();
+        res.end();
+      };
+      streams.add(end);
       const unsubscribe = runs.subscribe((e) => {
         send(e);
         if (e.event.type === 'state' && e.event.state !== 'running' && e.event.state !== 'pausing') {

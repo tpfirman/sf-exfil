@@ -5,14 +5,17 @@ export type Boot = {
   /** The session token for API calls, or null if this tab has none. */
   token: string | null;
   org: string | null;
-  /** Why there is no token: no link at all, or a link that was already used. */
-  problem?: 'no-link' | 'link-used';
+  /**
+   * Why there is no token: no link at all, a link that was already used, or a single-use link that
+   * someone else used too (the server then closed every session).
+   */
+  problem?: 'no-link' | 'link-used' | 'link-stolen';
 };
 
 export type BootEnv = {
   /** `location.hash`, e.g. `#t=…&org=…`. */
   hash: string;
-  storage: Pick<Storage, 'getItem' | 'setItem'> | null;
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
   fetchImpl: typeof fetch;
   /** Removes the fragment from the address bar. */
   clearHash: () => void;
@@ -39,6 +42,14 @@ export async function bootSession(env: BootEnv): Promise<Boot> {
 
   if (launch) {
     const session = await claim(launch, env.fetchImpl);
+    if (session === STOLEN) {
+      try {
+        env.storage?.removeItem(SESSION_KEY); // revoked by the server anyway
+      } catch {
+        // storage unavailable
+      }
+      return { token: null, org, problem: 'link-stolen' };
+    }
     if (session) {
       try {
         env.storage?.setItem(SESSION_KEY, session);
@@ -53,9 +64,15 @@ export async function bootSession(env: BootEnv): Promise<Boot> {
   return { token: null, org, problem: launch ? 'link-used' : 'no-link' };
 }
 
-async function claim(launch: string, fetchImpl: typeof fetch): Promise<string | null> {
+const STOLEN = Symbol('stolen');
+
+async function claim(launch: string, fetchImpl: typeof fetch): Promise<string | null | typeof STOLEN> {
   try {
     const res = await fetchImpl('/api/session/claim', { method: 'POST', headers: { Authorization: `Bearer ${launch}` } });
+    if (res.status === 409) {
+      const body = (await res.json().catch(() => ({}))) as { kind?: unknown };
+      if (body.kind === 'link-stolen') return STOLEN;
+    }
     if (!res.ok) return null;
     const body = (await res.json()) as { token?: unknown };
     return typeof body.token === 'string' && body.token ? body.token : null;
