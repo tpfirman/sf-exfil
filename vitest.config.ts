@@ -5,6 +5,8 @@ export default defineConfig({
   resolve: { conditions: ['source'] },
   ssr: { resolve: { conditions: ['source'] } },
   test: {
+    // Every project, integration included: tests never write to the real ~/.sf-exfil.
+    globalSetup: ['./vitest.global-setup.ts'],
     projects: [
       {
         extends: true,

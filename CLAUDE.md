@@ -17,6 +17,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
 | `pnpm check` | Typecheck, lint and unit tests. **Run it before every commit and regularly while working.** |
 | `pnpm test` | vitest `unit` project (`packages/*/src/**/*.test.ts`, node) and `ui` project (`packages/ui/src/**/*.test.tsx`, jsdom) |
 | `pnpm test:it` | vitest `integration` project: `packages/*/test/integration/**`. Needs `SFX_IT_ORG=<alias>`. |
+| (all tests) | `vitest.global-setup.ts` points `SF_EXFIL_STATE_DIR` at a temp folder, so tests never write to the real `~/.sf-exfil`. `diag/state-dir.test.ts` fails if that stops working. |
 | `pnpm build` | Builds engine (`tsc`), then ui (`vite build`), then plugin (`tsc`, then copies `ui/dist` to `plugin/dist/ui`). The plugin's devDependency on `@sf-exfil/ui` sets that order. |
 | `sf exfil ui --no-open --port 4317` | Local UI server for manual testing. UI dev mode: `pnpm --filter @sf-exfil/ui dev` (Vite proxies `/api` to port 4317), then open `http://localhost:5173/#t=<token>`. |
 

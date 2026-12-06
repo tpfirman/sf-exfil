@@ -1,5 +1,4 @@
 import { rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import type { OrgInfo } from '../auth/org.js';
 import { DescribeCache } from '../discovery/cache.js';
@@ -11,6 +10,7 @@ import type { SObjectDescribe } from '../discovery/types.js';
 import { ApiError, ApiLimitError, AuthError, CancelledError, SfExfilError, WriteBlockedError } from '../errors.js';
 import { isRetryable } from '../http/retry.js';
 import { type OrgLimits, readLimits, SafetyFloor } from '../limits/limits.js';
+import { stateDir } from '../diag/diag.js';
 import { passwordProblem } from '../util/password.js';
 import { withPrivateUmask, writePrivateFile } from '../util/private-fs.js';
 import { CSV_FORMULA_NOTE, LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
@@ -214,7 +214,7 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps): Promise<Export
     const selected = [...wanted].sort();
     if (selected.length === 0) throw new SfExfilError('No objects selected for export.');
 
-    const cache = new DescribeCache(deps.cacheDir ?? path.join(os.homedir(), '.sf-exfil', 'cache'), org.orgId, org.apiVersion);
+    const cache = new DescribeCache(deps.cacheDir ?? path.join(stateDir(), 'cache'), org.orgId, org.apiVersion);
     await cache.load();
     const describes = new Map<string, SObjectDescribe>();
     const missing: string[] = [];

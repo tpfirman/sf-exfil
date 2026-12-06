@@ -42,4 +42,4 @@ export { createFilesStage, contentVersionFilter, fetchLinks, type FileItem } fro
 export { safeFileName } from './files/naming.js';
 export { MIN_PASSWORD_LENGTH, passwordProblem } from './util/password.js';
 export { parseProfile, resolveProfile, expandTemplate, exampleProfile, PROFILE_SCHEMA, type Profile } from './profile/profile.js';
-export { sanitizeError, saveLastError, loadLastError, stateDir, type DiagError } from './diag/diag.js';
+export { sanitizeError, saveLastError, loadLastError, stateDir, STATE_DIR_ENV, type DiagError } from './diag/diag.js';
