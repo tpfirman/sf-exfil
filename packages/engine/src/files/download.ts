@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { PRIVATE_DIR } from '../util/private-fs.js';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
@@ -21,7 +22,7 @@ export async function downloadBlob(
   opts: { signal?: AbortSignal; retries?: number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<DownloadResult> {
   const retries = opts.retries ?? 3;
-  await mkdir(path.dirname(dest), { recursive: true });
+  await mkdir(path.dirname(dest), { recursive: true, mode: PRIVATE_DIR });
   const part = `${dest}.part`;
   for (let attempt = 0; ; attempt++) {
     try {

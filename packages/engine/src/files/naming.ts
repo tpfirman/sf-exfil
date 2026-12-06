@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
 
 /**
@@ -22,4 +24,16 @@ export function withExtension(name: string, ext: string | null | undefined): str
   if (!ext) return name;
   const e = ext.startsWith('.') ? ext : `.${ext}`;
   return name.toLowerCase().endsWith(e.toLowerCase()) ? name : `${name}${e}`;
+}
+
+/**
+ * Resolve `rel` (forward slashes) under `root` and return the absolute path, or null if the result
+ * would land outside `root`. A second guard behind ID validation: org data never picks where we write.
+ */
+export function insideDir(root: string, rel: string): string | null {
+  const base = path.resolve(root);
+  const full = path.resolve(base, ...rel.split('/'));
+  const r = path.relative(base, full);
+  if (r === '' || r === '..' || r.startsWith(`..${path.sep}`) || path.isAbsolute(r)) return null;
+  return full;
 }

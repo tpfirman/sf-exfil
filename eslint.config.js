@@ -37,6 +37,15 @@ export default tseslint.config(
           ],
         },
       ],
+      // An @salesforce/core Org hands out raw jsforce through getConnection(); only engine/src/auth may call it.
+      'no-restricted-syntax': [
+        'error',
+        ...[
+          "MemberExpression[property.name='getConnection']",
+          "MemberExpression[property.value='getConnection']",
+          "ObjectPattern > Property[key.name='getConnection']",
+        ].map((selector) => ({ selector, message: 'getConnection() returns raw jsforce; use SafeConnection (engine/src/auth) instead.' })),
+      ],
     },
   },
 );

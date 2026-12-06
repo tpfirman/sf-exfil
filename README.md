@@ -9,7 +9,12 @@
 - Writes to **zipped CSV**, **DuckDB** or **SQLite**, with optional encryption.
 - Exports Files (ContentVersion), Attachments and Notes, with checksums.
 
-> Status: early development (pre-release). Not yet published.
+> **Status: pre-release.** Install it from source (below); it is not published to npm.
+> - It has been run end to end against one Developer Edition org, not yet against large or production orgs. **Try it on a sandbox first.**
+> - Builds and unit tests run on Linux, macOS and Windows; a full install and export has so far been done on Linux only.
+> - Very long exports may stop if your sf CLI session needs refreshing mid-run. The run pauses cleanly; re-run the same command to resume.
+>
+> Bug reports and feedback are welcome as GitHub issues. Report security problems privately: see [SECURITY.md](SECURITY.md).
 
 ## Prerequisites
 
@@ -20,13 +25,20 @@
 
 ## Install
 
-sf-exfil is not published yet. When it is:
+sf-exfil is installed from source. It is **not on npm**: a package named `sf-exfil` there is not from this project.
+
+You need Node.js 22 or later, pnpm 10 (`corepack enable` provides it), git and the Salesforce CLI.
 
 ```sh
-sf plugins install sf-exfil
+git clone https://github.com/tpfirman/sf-exfil.git
+cd sf-exfil
+pnpm install --frozen-lockfile
+pnpm build
+sf plugins link packages/plugin
+sf exfil diag        # checks that the plugin and its native modules load
 ```
 
-The plugin is not signed: Salesforce only accepts plugin signatures hosted on its own domains, so no third-party plugin can be. You will be asked to confirm the install once. To skip the prompt, add the plugin to the allowlist with `sf plugins trust allowlist add --name sf-exfil`. Releases are published with npm provenance, which ties each package to its source commit.
+`sf plugins link` runs the plugin from your clone, so there is no signature prompt. To update, run `git pull`, `pnpm install --frozen-lockfile` and `pnpm build` again. To remove it, run `sf plugins unlink sf-exfil`.
 
 ## Usage
 
@@ -40,7 +52,8 @@ sf exfil ui -o myOrg     # with an org preselected
 The UI walks through choosing an org (or logging in to a new one), choosing objects, options, where to save, a review, live progress with pause/resume, and a report.
 - The Review screen shows the estimated API calls before anything runs, and refuses to start if the export wouldn't fit your org's remaining allowance.
 - Choices can be saved as profiles (`~/.sf-exfil/profiles`), which `sf exfil run --profile` also accepts.
-- The server listens on `127.0.0.1` only, and the link it prints carries a private session token, so keep that link to yourself.
+- The server listens on `127.0.0.1` only. Keep the link it prints to yourself: it opens a session.
+- The link that opens your browser works only once. If you close the tab, open the link printed in the terminal.
 - Press Ctrl+C to stop. A running export pauses first and can be resumed later.
 
 ### Command line
@@ -75,6 +88,8 @@ Other `sf exfil run` options:
 
 `sf exfil run --help` lists them all. With `--encrypt`, the password comes from `SF_EXFIL_PASSWORD`, or you're asked for it twice.
 
+sf-exfil keeps profiles, a cache of object descriptions and the last error (for `sf exfil diag`) in `~/.sf-exfil`. Set `SF_EXFIL_STATE_DIR` to use another folder.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Complete |
@@ -83,7 +98,7 @@ Other `sf exfil run` options:
 
 ### Outputs
 
-Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or Destination in the UI).
+Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or Destination in the UI). Everything an export writes is readable only by you.
 
 - **DuckDB / SQLite**: one database file (`<alias>.duckdb` or `<alias>.sqlite`). Each run replaces the tables in place. The file also contains:
   - `_runs`: run history
@@ -92,19 +107,23 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
   - `_fields`: the fields that were exported or skipped, and why
   - `_files` and `_file_links`: when files are included
 - **CSV zip**: a dated snapshot (`<alias>-<date>.zip`) with one CSV per object plus the same metadata tables, `manifest.json` and `files/`.
+  - Cells that a spreadsheet would run as a formula (text starting with `=`, `+`, `-`, `@`, a tab or a carriage return, but not plain numbers) get a leading `'`, so opening the CSV in Excel, LibreOffice or Google Sheets can't run data from the org. Use DuckDB or SQLite if you need the exact values.
 - **Files**: `files/<ContentDocumentId>/<VersionId>_<name>`, with Notes saved as `.html` and Attachments under `files/Attachment/<ParentId>/`. The MD5 is checked against Salesforce's checksum, and a SHA-256 is recorded too.
 - **Manifest**: `<alias>.manifest.json` beside the output (unencrypted runs) lists expected and exported counts per object, the queries used, skipped fields, warnings and the API calls used.
-- **Encryption** (`--encrypt`):
-  - CSV zip: AES-256 zip
-  - SQLite: SQLCipher v4
-  - DuckDB: native encryption
-  - Downloaded files: an AES-256 `<name>-files.zip` alongside the database
+- **Encryption** (`--encrypt`): the password must be at least 12 characters; a passphrase of several words is best. It is never stored.
+  - CSV zip: AES-256 zip (WinZip AE-2). The names inside the zip (object names, file names) stay readable without the password, and the format derives its key with only 1,000 rounds of PBKDF2-SHA1, so short passwords are quick to guess. For sensitive data, prefer SQLite.
+  - SQLite: SQLCipher v4 (PBKDF2-HMAC-SHA512, 256,000 rounds)
+  - DuckDB: native encryption. It needs DuckDB's `httpfs` extension, which is downloaded once from `extensions.duckdb.org` on first use; offline, choose SQLite instead. This is the only download sf-exfil makes from anywhere other than Salesforce. `sf exfil diag` shows whether it is installed.
+  - Downloaded files: an AES-256 `<name>-files.zip` alongside the database (the same zip limits apply: file names are readable)
+  - Pre-release note: outputs encrypted earlier with a password shorter than 12 characters can't be updated in place; write to a new file name or folder.
+  - **While a run is in progress**, CSV parts and downloaded files are unencrypted in the output folder. They are private to you and deleted when the run finishes, but deleted files can be recovered from the disk. For sensitive data, use an output folder on an encrypted disk.
 
 ### Safety
 
 - **Read-only.** A request allowlist blocks anything that could change org data, before it is sent.
 - **API limits.** Before any export work, the run reads your org's actual daily API allowance. It doesn't start unless its estimate, plus a 25% margin, fits in what's left above a safety floor (20% by default, `safetyFloorPct`). If the allowance can't be read, it doesn't start. During the run it pauses if the remaining allowance drops below the floor, so your other integrations keep working.
 - **Live data.** Expected and exported counts can differ slightly, because the org is live while the export runs.
+- **Your machine.** The files an export writes are readable only by you, the local UI is reachable only from this computer, and downloaded files never land outside the output folder. [SECURITY.md](SECURITY.md) has the details and how to report a problem.
 
 ## Development
 

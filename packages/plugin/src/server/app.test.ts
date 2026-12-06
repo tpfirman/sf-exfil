@@ -5,8 +5,12 @@ import { type OrgInfo, type RunConfig, type RunDeps, type RunResult, SafeConnect
 import { FakeOrg, fields, makeRecords, NO_WAIT } from '@sf-exfil/engine/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type ServerDeps } from './app.js';
+import { SessionTokens } from './sessions.js';
 
 const TOKEN = 'test-token-0123456789';
+/** Launch tokens: the printed (reusable) link and the browser opener's (single-use) link. */
+const LAUNCH = 'launch-token-0123456789';
+const OPENER = 'opener-token-0123456789';
 const PORT = 4317;
 const HOST = `127.0.0.1:${PORT}`;
 const ORG: OrgInfo = { orgId: '00D000000000000AAA', username: 'user@example.com', instanceUrl: 'https://example.my.salesforce.com', apiVersion: '62.0', isSandbox: false };
@@ -32,7 +36,7 @@ function setup(over: Partial<ServerDeps> = {}) {
   const login = vi.fn(async () => {});
   const openFolder = vi.fn(async () => {});
   const deps: ServerDeps = {
-    token: TOKEN,
+    tokens: new SessionTokens({ printed: LAUNCH, opener: OPENER }),
     port: () => PORT,
     toolVersion: '0.0.0-test',
     sfCli: '@salesforce/cli@0.0.0',
@@ -48,9 +52,18 @@ function setup(over: Partial<ServerDeps> = {}) {
     ...over,
   };
   const { app, runs } = createApp(deps);
-  const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
-    app.inject({ method, url, headers: { host: HOST, authorization: `Bearer ${TOKEN}`, ...headers }, ...(payload !== undefined ? { payload: payload as object } : {}) });
-  return { app, runs, call, o, login, openFolder };
+  const claim = (launch: string) => app.inject({ method: 'POST', url: '/api/session/claim', headers: { host: HOST, authorization: `Bearer ${launch}` } });
+  // Like the browser: exchange the printed link's launch token for a session token on first use.
+  let session: Promise<string> | undefined;
+  const sessionToken = () => (session ??= claim(LAUNCH).then((r) => r.json<{ token: string }>().token));
+  const call = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
+    app.inject({
+      method,
+      url,
+      headers: { host: HOST, authorization: `Bearer ${await sessionToken()}`, ...headers },
+      ...(payload !== undefined ? { payload: payload as object } : {}),
+    });
+  return { app, runs, call, claim, o, login, openFolder };
 }
 
 const profile = (over: Record<string, unknown> = {}) => ({ objects: ['Account', 'Contact'], preset: 'none', writer: 'sqlite', outDir: path.join(dir, 'out'), ...over });
@@ -61,6 +74,108 @@ describe('local server security', () => {
     expect((await app.inject({ url: '/api/session', headers: { host: HOST } })).statusCode).toBe(401);
     expect((await app.inject({ url: '/api/session', headers: { host: HOST, authorization: 'Bearer wrong' } })).statusCode).toBe(401);
     expect((await app.inject({ url: '/api/session', headers: { host: HOST, authorization: `Bearer ${TOKEN}x` } })).statusCode).toBe(401);
+  });
+
+  it('exchanges launch tokens for session tokens; the opener link works once', async () => {
+    const { app, claim, call } = setup();
+    const get = (token: string) => app.inject({ url: '/api/session', headers: { host: HOST, authorization: `Bearer ${token}` } });
+    // A launch token can only be exchanged, never used directly.
+    expect((await get(LAUNCH)).statusCode).toBe(401);
+    expect((await get(OPENER)).statusCode).toBe(401);
+    expect((await call('GET', '/api/session')).statusCode).toBe(200);
+
+    const first = await claim(OPENER);
+    expect(first.statusCode).toBe(200);
+    const opened = first.json<{ token: string }>().token;
+    expect(opened).not.toBe(OPENER);
+    expect((await get(opened)).statusCode).toBe(200);
+
+    // The printed link can be reused, and each claim gets its own session token.
+    const a = (await claim(LAUNCH)).json<{ token: string }>().token;
+    const b = (await claim(LAUNCH)).json<{ token: string }>().token;
+    expect(a).not.toBe(b);
+    expect((await get(a)).statusCode).toBe(200);
+    expect((await get(b)).statusCode).toBe(200);
+
+    // A session token is not a launch token, and nothing else is either.
+    expect((await claim(a)).statusCode).toBe(401);
+    expect((await claim('nope')).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/session/claim', headers: { host: HOST } })).statusCode).toBe(401);
+  });
+
+  it('treats a reused opener link as an attack: every session is closed and the run paused', async () => {
+    const onSessionEvent = vi.fn();
+    const { app, claim, call, runs } = setup({ onSessionEvent });
+    const get = (token: string) => app.inject({ url: '/api/session', headers: { host: HOST, authorization: `Bearer ${token}` } });
+    const intruder = (await claim(OPENER)).json<{ token: string }>().token;
+    expect(onSessionEvent).toHaveBeenLastCalledWith({ type: 'claimed', via: 'opener' });
+    expect((await call('GET', '/api/session')).statusCode).toBe(200);
+    expect(onSessionEvent).toHaveBeenLastCalledWith({ type: 'claimed', via: 'printed' });
+    expect((await call('POST', '/api/runs', { org: 'dev', profile: profile() })).statusCode).toBe(202);
+    expect(runs.snapshot()?.state).toBe('running');
+
+    // The real browser arrives second with the same single-use token.
+    const second = await claim(OPENER);
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toMatchObject({ kind: 'link-stolen' });
+    expect(onSessionEvent).toHaveBeenLastCalledWith({ type: 'link-stolen' });
+    expect((await get(intruder)).statusCode).toBe(401);
+    expect((await call('GET', '/api/session')).statusCode).toBe(401);
+    expect(['pausing', 'paused']).toContain(runs.snapshot()?.state);
+    await runs.settled();
+
+    // The printed link still works, so the user can start over.
+    expect((await claim(LAUNCH)).statusCode).toBe(200);
+  });
+
+  it('requires the token however the /api path is spelled (percent-encoding)', async () => {
+    const { app, openFolder } = setup();
+    await mkdir(path.join(dir, 'Backups'));
+    const prefixes = ['/%61pi', '/%61%70%69', '/ap%69', '/%41PI', '/%2561pi', '/a%70i'];
+    const routes: Array<['GET' | 'POST' | 'PUT' | 'DELETE', string, unknown?]> = [
+      ['GET', '/orgs'],
+      ['GET', `/fs/list?path=${encodeURIComponent(dir)}`],
+      ['PUT', '/profiles/evil', { profile: {} }],
+      ['DELETE', '/profiles/evil'],
+      ['POST', '/runs', { org: 'dev', profile: profile() }],
+      ['POST', '/runs/current/open-folder'],
+    ];
+    for (const prefix of prefixes) {
+      for (const [method, route, payload] of routes) {
+        const r = await app.inject({ method, url: `${prefix}${route}`, headers: { host: HOST }, ...(payload !== undefined ? { payload: payload as object } : {}) });
+        expect([400, 401, 404], `${method} ${prefix}${route} -> ${r.statusCode}`).toContain(r.statusCode);
+      }
+    }
+    expect((await app.inject({ url: '/%zzpi/orgs', headers: { host: HOST } })).statusCode).toBe(400);
+    expect(openFolder).not.toHaveBeenCalled();
+    await expect(readFile(path.join(dir, '.sf-exfil', 'profiles', 'evil.json'))).rejects.toThrow();
+  });
+
+  it('checks the token in each layer on its own (global deny-by-default, and the /api plugin)', async () => {
+    const Fastify = (await import('fastify')).default;
+    const { registerSecurity, requireToken } = await import('./security.js');
+    const ok = (t: string) => t === TOKEN;
+
+    // The /api plugin's hook alone: it runs for the matched route, however the path was spelled.
+    const scoped = Fastify();
+    void scoped.register(
+      async (api) => {
+        api.addHook('onRequest', requireToken(ok));
+        api.get('/orgs', async () => ({ ok: true }));
+      },
+      { prefix: '/api' },
+    );
+    expect((await scoped.inject({ url: '/%61pi/orgs' })).statusCode).toBe(401);
+    expect((await scoped.inject({ url: '/%61pi/orgs', headers: { authorization: `Bearer ${TOKEN}` } })).statusCode).toBe(200);
+
+    // The global hook alone: anything but GET/HEAD of a non-/api path needs the token.
+    const global = Fastify();
+    registerSecurity(global, { isValid: ok, port: () => PORT });
+    global.get('/api/orgs', async () => ({ ok: true }));
+    global.post('/static-ish', async () => ({ ok: true }));
+    expect((await global.inject({ url: '/%61pi/orgs', headers: { host: HOST } })).statusCode).toBe(401);
+    expect((await global.inject({ method: 'POST', url: '/static-ish', headers: { host: HOST } })).statusCode).toBe(401);
+    expect((await global.inject({ url: '/%61pi/orgs', headers: { host: HOST, authorization: `Bearer ${TOKEN}` } })).statusCode).toBe(200);
   });
 
   it('rejects other Host headers (DNS rebinding) even with the token', async () => {
@@ -180,7 +295,7 @@ describe('runs', () => {
     });
     const { call, runs } = setup({ runExport });
     const secret = 'correct horse battery';
-    expect((await call('POST', '/api/runs', { org: 'dev', profile: profile({ encrypt: true }), password: 'short' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/runs', { org: 'dev', profile: profile({ encrypt: true }), password: 'eleven-char' })).statusCode).toBe(400);
     const start = await call('POST', '/api/runs', { org: 'dev', profile: profile({ encrypt: true }), password: secret });
     expect(start.statusCode).toBe(202);
     expect((await call('POST', '/api/runs', { org: 'dev', profile: profile() })).statusCode).toBe(409);
@@ -214,8 +329,8 @@ describe('profiles and local folders', () => {
     expect((await call('GET', '/api/profiles/Weekly backup')).statusCode).toBe(404);
   });
 
-  it('lists folders only, creates folders and opens existing ones', async () => {
-    const { call, openFolder } = setup();
+  it('lists folders only and creates folders', async () => {
+    const { call } = setup();
     await mkdir(path.join(dir, 'Backups'));
     await writeFile(path.join(dir, 'secret.txt'), 'x');
     const list = (await call('GET', `/api/fs/list?path=${encodeURIComponent(dir)}`)).json();
@@ -226,10 +341,18 @@ describe('profiles and local folders', () => {
 
     expect((await call('POST', '/api/fs/mkdir', { parent: dir, name: 'New' })).json().path).toBe(path.join(dir, 'New'));
     expect((await call('POST', '/api/fs/mkdir', { parent: dir, name: '../up' })).statusCode).toBe(400);
+  });
 
-    expect((await call('POST', '/api/open-folder', { path: path.join(dir, 'nope') })).statusCode).toBe(404);
-    expect((await call('POST', '/api/open-folder', { path: path.join(dir, 'Backups') })).statusCode).toBe(200);
-    expect(openFolder).toHaveBeenCalledWith(path.join(dir, 'Backups'));
+  it("opens only the current run's output folder, never a caller-chosen path", async () => {
+    const { call, runs, openFolder } = setup();
+    expect((await call('POST', '/api/runs/current/open-folder')).statusCode).toBe(409);
+    expect((await call('POST', '/api/open-folder', { path: dir })).statusCode).toBe(404);
+    await call('POST', '/api/runs', { org: 'dev', profile: profile() });
+    await runs.settled();
+    const r = await call('POST', '/api/runs/current/open-folder', { path: '/Applications/Calculator.app' });
+    expect(r.statusCode).toBe(200);
+    expect(openFolder).toHaveBeenCalledTimes(1);
+    expect(openFolder).toHaveBeenCalledWith(path.join(dir, 'out'));
   });
 
   it('returns sanitised diagnostics', async () => {

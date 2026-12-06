@@ -122,6 +122,16 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
 
     const { conn, info } = await connectWithOrg(org);
     this.log(`Org ${alias} (${info.orgId}) — read-only export to ${cfg.writer} in ${cfg.outDir}`);
+    if (cfg.encrypt) {
+      this.warn(
+        `Until the export finishes, ${cfg.writer === 'csv-zip' ? 'CSV parts and downloaded files' : 'downloaded files'} sit unencrypted in the output folder (private to you, deleted at the end, but recoverable from the disk). For sensitive data, use a folder on an encrypted disk.`,
+      );
+      if (cfg.writer === 'csv-zip') {
+        this.warn(
+          "An encrypted zip protects file contents, but the names inside it (object names and file names) can be read without the password, and its key derivation is weak against guessing. For sensitive data, use the SQLite writer (SQLCipher) with a long passphrase.",
+        );
+      }
+    }
 
     const ac = new AbortController();
     let interrupts = 0;

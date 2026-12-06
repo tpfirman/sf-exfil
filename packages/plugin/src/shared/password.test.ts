@@ -12,7 +12,7 @@ describe('obtainPassword', () => {
     await expect(obtainPassword(async () => bad.shift() ?? '', {}, true)).rejects.toThrow(/did not match/);
   });
   it('refuses short passwords and non-interactive prompts', async () => {
-    await expect(obtainPassword(async () => 'x', { SF_EXFIL_PASSWORD: 'short' })).rejects.toThrow(/8 characters/);
+    await expect(obtainPassword(async () => 'x', { SF_EXFIL_PASSWORD: 'short' })).rejects.toThrow(/12 characters/);
     await expect(obtainPassword(async () => 'x', {}, false)).rejects.toThrow(/SF_EXFIL_PASSWORD/);
   });
 });

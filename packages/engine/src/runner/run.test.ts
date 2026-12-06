@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -88,15 +88,46 @@ describe('runExport', () => {
     expect(events.some((e) => e.type === 'plan')).toBe(true);
   });
 
+  it.skipIf(process.platform === 'win32')('keeps outputs private to the user', async () => {
+    const mode = async (p: string) => ((await stat(p)).mode & 0o777).toString(8);
+    const umaskBefore = process.umask(0o022);
+    try {
+      const out = path.join(dir, 'out');
+      expect((await runExport(cfg(), deps(org()))).status).toBe('complete');
+      expect(await mode(out)).toBe('700');
+      expect(await mode(path.join(out, 'export.sqlite'))).toBe('600');
+      expect(await mode(path.join(out, 'export.manifest.json'))).toBe('600');
+      expect(process.umask()).toBe(0o022);
+
+      // An output an older version left readable is made private when it's updated in place.
+      await chmod(path.join(out, 'export.sqlite'), 0o644);
+      await chmod(path.join(out, 'export.manifest.json'), 0o644);
+      expect((await runExport(cfg(), deps(org()))).status).toBe('complete');
+      expect(await mode(path.join(out, 'export.sqlite'))).toBe('600');
+      expect(await mode(path.join(out, 'export.manifest.json'))).toBe('600');
+
+      const duck = path.join(dir, 'duck');
+      expect((await runExport(cfg({ writer: 'duckdb', outDir: duck }), deps(org()))).status).toBe('complete');
+      expect(await mode(duck)).toBe('700');
+      for (const f of await readdir(duck)) expect(`${f}: ${await mode(path.join(duck, f))}`).toBe(`${f}: 600`);
+      expect(process.umask()).toBe(0o022);
+    } finally {
+      process.umask(umaskBefore);
+    }
+  });
+
   it('exports to csv-zip and DuckDB', async () => {
     const r1 = await runExport(cfg({ writer: 'csv-zip' }), deps(org()));
     const zip = await readZip(path.join(dir, 'out', 'export.zip'));
     expect([...zip.keys()].sort()).toEqual(['Account.csv', 'Contact.csv', 'Invoice__c.csv', '_fields.csv', '_relationships.csv', 'manifest.json']);
     expect(zip.get('Contact.csv')?.toString().split('\n')[0]).toBe('Id,LastName,Active__c');
     expect(r1.status).toBe('complete');
+    expect(r1.manifest.csvFormulasEscaped).toBe(true);
+    expect(r1.manifest.notes.some((n) => n.includes('formulas'))).toBe(true);
 
     const r2 = await runExport(cfg({ writer: 'duckdb', outDir: path.join(dir, 'duck') }), deps(org()));
     expect(r2.status).toBe('complete');
+    expect(r2.manifest.csvFormulasEscaped).toBeUndefined();
     const t = await readDuckTable(path.join(dir, 'duck', 'export.duckdb'), 'Contact');
     expect(t.rows).toHaveLength(7);
     expect(t.columns.find((c) => c.name === 'Active__c')?.type).toBe('BOOLEAN');
@@ -319,11 +350,14 @@ describe('runExport', () => {
   });
 
   it('encrypts outputs and does not write a plaintext manifest', async () => {
-    const r = await runExport(cfg({ encrypt: true }), deps(org(), { password: 'hunter22' }));
+    const r = await runExport(cfg({ encrypt: true }), deps(org(), { password: 'hunter22-but-longer' }));
     expect(r.outputs).toEqual([path.join(dir, 'out', 'export.sqlite')]);
     expect(await readdir(path.join(dir, 'out'))).not.toContain('export.manifest.json');
-    expect(readSqliteTable(r.outputs[0] as string, 'Account', 'hunter22').rows).toHaveLength(5);
+    expect(readSqliteTable(r.outputs[0] as string, 'Account', 'hunter22-but-longer').rows).toHaveLength(5);
     await expect(runExport(cfg({ encrypt: true }), deps(org()))).rejects.toThrow(/password/);
+    // A short password is refused before anything is written, whichever front end sent it.
+    await expect(runExport(cfg({ encrypt: true, outDir: path.join(dir, 'short') }), deps(org(), { password: 'eleven-char' }))).rejects.toThrow(/12 characters/);
+    await expect(readdir(path.join(dir, 'short'))).rejects.toThrow();
   });
 
   it('never sends a request outside the read-only allowlist', async () => {

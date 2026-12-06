@@ -1,3 +1,5 @@
+import { passwordProblem } from '@sf-exfil/engine';
+
 export const PASSWORD_ENV = 'SF_EXFIL_PASSWORD';
 
 type Prompt = (message: string) => Promise<string>;
@@ -19,6 +21,7 @@ export async function obtainPassword(prompt: Prompt, env: NodeJS.ProcessEnv = pr
 }
 
 function validate(p: string): string {
-  if (p.length < 8) throw new Error('Use an encryption password of at least 8 characters.');
+  const problem = passwordProblem(p);
+  if (problem) throw new Error(problem);
   return p;
 }

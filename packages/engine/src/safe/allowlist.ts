@@ -14,6 +14,9 @@ import type { HttpRequest } from './types.js';
  *  - PATCH /services/data/vXX.X/jobs/query/{id}     — only {"state":"Aborted"} on a job this run created
  *  - DELETE /services/data/vXX.X/jobs/query/{id}    — only on a job this run created
  *
+ * SOQL in `q=` parameters and query-job bodies may not use clauses that write metadata (UPDATE
+ * VIEWSTAT / TRACKING, FOR VIEW / REFERENCE / UPDATE).
+ *
  * Everything else throws WriteBlockedError. Method-override tricks (`_HttpMethod` query parameter,
  * `X-HTTP-Method-Override` style headers), absolute URLs, path traversal and encoded separators are
  * rejected outright. Paths outside /services/data (e.g. /services/apexrest, whose GET handlers can
@@ -32,6 +35,11 @@ const COMPOSITE_BATCH = new RegExp(String.raw`^/services/data/${VERSION}/composi
 const OVERRIDE_HEADERS = new Set(['x-http-method-override', 'x-http-method', 'x-method-override']);
 const QUERY_JOB_KEYS = new Set(['operation', 'query', 'contentType', 'columnDelimiter', 'lineEnding']);
 const MAX_BATCH = 25;
+/**
+ * SOQL can't change records, but these clauses write metadata: view statistics, Knowledge tracking,
+ * "last viewed"/"last referenced" dates, and record locks. The engine never generates them.
+ */
+const METADATA_CLAUSE = /\b(?:UPDATE\s+(?:VIEWSTAT|TRACKING)|FOR\s+(?:VIEW|REFERENCE|UPDATE))\b/i;
 const ORIGIN = 'https://allowlist.invalid';
 
 export type ParsedPath = { pathname: string; params: URLSearchParams };
@@ -80,9 +88,16 @@ function parseJsonObject(req: HttpRequest): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+/** Blocks SOQL clauses that write metadata. String literals are ignored, so `Name = 'for view'` passes. */
+function checkSoql(req: Pick<HttpRequest, 'method' | 'path'>, soql: string): void {
+  const outsideLiterals = soql.replace(/'(?:[^'\\]|\\.)*'/g, "''");
+  if (METADATA_CLAUSE.test(outsideLiterals)) block(req, 'SOQL clause that writes metadata');
+}
+
 function checkGetPath(req: HttpRequest): void {
-  const { pathname } = parsePath(req);
+  const { pathname, params } = parsePath(req);
   if (!GET_RESOURCES.test(pathname)) block(req, 'resource is not on the read allowlist');
+  for (const q of params.getAll('q')) checkSoql(req, q);
 }
 
 function checkQueryJobCreate(req: HttpRequest): void {
@@ -91,6 +106,7 @@ function checkQueryJobCreate(req: HttpRequest): void {
   if (body['operation'] !== 'query' && body['operation'] !== 'queryAll') block(req, 'only query/queryAll jobs');
   const q = body['query'];
   if (typeof q !== 'string' || !/^\s*select\s/i.test(q)) block(req, 'query job must be a SELECT');
+  checkSoql(req, q);
 }
 
 function checkCompositeBatch(req: HttpRequest): void {

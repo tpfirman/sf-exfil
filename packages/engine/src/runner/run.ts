@@ -1,5 +1,4 @@
-import { rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { OrgInfo } from '../auth/org.js';
 import { DescribeCache } from '../discovery/cache.js';
@@ -11,7 +10,10 @@ import type { SObjectDescribe } from '../discovery/types.js';
 import { ApiError, ApiLimitError, AuthError, CancelledError, SfExfilError, WriteBlockedError } from '../errors.js';
 import { isRetryable } from '../http/retry.js';
 import { type OrgLimits, readLimits, SafetyFloor } from '../limits/limits.js';
-import { LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
+import { stateDir } from '../diag/diag.js';
+import { passwordProblem } from '../util/password.js';
+import { withPrivateUmask, writePrivateFile } from '../util/private-fs.js';
+import { CSV_FORMULA_NOTE, LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
 import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, type PlanOptions, planObject } from '../planner/plan.js';
 import { BulkJobExpiredError, readBulk } from '../query/bulk2.js';
 import { readRestKeyset } from '../query/rest-keyset.js';
@@ -212,7 +214,7 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps): Promise<Export
     const selected = [...wanted].sort();
     if (selected.length === 0) throw new SfExfilError('No objects selected for export.');
 
-    const cache = new DescribeCache(deps.cacheDir ?? path.join(os.homedir(), '.sf-exfil', 'cache'), org.orgId, org.apiVersion);
+    const cache = new DescribeCache(deps.cacheDir ?? path.join(stateDir(), 'cache'), org.orgId, org.apiVersion);
     await cache.load();
     const describes = new Map<string, SObjectDescribe>();
     const missing: string[] = [];
@@ -267,7 +269,15 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps): Promise<Export
   }
 }
 
-export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
+/**
+ * Run an export. Everything it creates (output folder, databases and their WAL files, CSV parts,
+ * downloaded files, manifest) is private to the user: other local users can't read it.
+ */
+export function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
+  return withPrivateUmask(() => runExportPrivate(cfg, deps));
+}
+
+async function runExportPrivate(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
   const { conn, org, signal } = deps;
   const emit = deps.onEvent ?? (() => {});
   const now = deps.now ?? (() => new Date());
@@ -280,6 +290,8 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
     emit({ type: 'warning', message });
   };
   if (cfg.encrypt && !deps.password) throw new SfExfilError('Encryption was requested but no password was provided.');
+  const pwProblem = cfg.encrypt && deps.password ? passwordProblem(deps.password) : null;
+  if (pwProblem) throw new SfExfilError(pwProblem);
 
   try {
     const planned = await planExport(cfg, { ...deps, onEvent: emit });
@@ -445,7 +457,7 @@ export async function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResul
       manifest.outputs = outputs;
       if (!cfg.encrypt) {
         const mf = path.join(outDir, `${cfg.baseName}.manifest.json`);
-        await writeFile(mf, JSON.stringify(manifest, null, 2));
+        await writePrivateFile(mf, JSON.stringify(manifest, null, 2));
         manifest.outputs.push(mf);
       }
       journal.setRunStatus(status);
@@ -640,6 +652,7 @@ function buildManifest(i: {
     run: i.run,
     options,
     writer: i.cfg.writer,
+    ...(i.cfg.writer === 'csv-zip' ? { csvFormulasEscaped: true as const } : {}),
     outputs: i.outputs,
     ...(i.perms ? { permissions: { viewAllData: i.perms.viewAllData, apiEnabled: i.perms.apiEnabled } } : {}),
     warnings: i.warnings,
@@ -648,6 +661,6 @@ function buildManifest(i: {
     objects,
     notExported: i.notExported,
     ...(i.filesManifest ? { files: i.filesManifest } : {}),
-    notes: [LIVE_ORG_NOTE],
+    notes: [LIVE_ORG_NOTE, ...(i.cfg.writer === 'csv-zip' ? [CSV_FORMULA_NOTE] : [])],
   };
 }

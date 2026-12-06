@@ -3,6 +3,7 @@ import { DEFAULT_RETRY, type RetryOptions, withRetry } from '../http/retry.js';
 import { type ApiUsage, parseLimitInfo } from '../limits/limits.js';
 import { checkRequest } from './allowlist.js';
 import type { HttpRequest, Transport } from './types.js';
+import { isSalesforceId } from '../util/sf-id.js';
 
 export type QueryJobOperation = 'query' | 'queryAll';
 
@@ -169,7 +170,7 @@ export class SafeConnection {
 
   /** Re-adopt a job created by an earlier (interrupted) run of the same export, recorded in the journal. */
   public adoptQueryJob(id: string): void {
-    if (!/^[A-Za-z0-9]{15}([A-Za-z0-9]{3})?$/.test(id)) throw new Error('Invalid job id');
+    if (!isSalesforceId(id)) throw new Error('Invalid job id');
     this.#ownedJobs.add(id);
   }
 

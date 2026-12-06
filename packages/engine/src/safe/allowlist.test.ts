@@ -35,6 +35,16 @@ describe('allowlist: permitted reads', () => {
 
   it('HEAD on a read resource', () => allowed({ method: 'HEAD', path: `${V}/limits` }));
 
+  it.each([
+    "SELECT Id FROM Account WHERE Name = 'for view'",
+    "SELECT Id FROM Account WHERE Name = 'Update Viewstat'",
+    "SELECT Id FROM Account WHERE Description = 'it\\'s for update'",
+    'SELECT Id, ViewCount__c FROM Account WHERE Name LIKE \'Format%\'',
+  ])('SOQL whose literals mention a blocked clause: %s', (soql) => {
+    allowed({ method: 'GET', path: `${V}/query?q=${encodeURIComponent(soql)}` });
+    allowed({ method: 'POST', path: `${V}/jobs/query`, body: j({ operation: 'query', query: soql }) });
+  });
+
   it('creates a SELECT query job', () =>
     allowed({ method: 'POST', path: `${V}/jobs/query`, body: j({ operation: 'query', query: 'SELECT Id FROM Account' }) }));
 
@@ -156,6 +166,21 @@ describe('allowlist: every write path is blocked', () => {
     ['fragment', { method: 'GET', path: `${V}/limits#x` }],
     ['relative', { method: 'GET', path: 'services/data/v62.0/limits' }],
     ['bad version', { method: 'GET', path: '/services/data/vX/limits' }],
+    // SOQL clauses that write metadata (view stats, Knowledge tracking, last viewed/referenced, locks)
+    ['SOQL UPDATE VIEWSTAT', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM FAQ__kav UPDATE VIEWSTAT')}` }],
+    ['SOQL UPDATE TRACKING', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM FAQ__kav WITH DATA CATEGORY Geo__c AT usa__c UPDATE TRACKING')}` }],
+    ['SOQL FOR VIEW', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account LIMIT 1 FOR VIEW')}` }],
+    ['SOQL FOR REFERENCE (queryAll)', { method: 'GET', path: `${V}/queryAll?q=${encodeURIComponent('SELECT Id FROM Account for   reference')}` }],
+    ['SOQL FOR UPDATE', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account FOR UPDATE')}` }],
+    ['SOQL clause after a literal', { method: 'GET', path: `${V}/query?q=${encodeURIComponent("SELECT Id FROM Account WHERE Name = 'it\\'s' FOR VIEW")}` }],
+    ['SOQL clause with + spaces', { method: 'GET', path: `${V}/query?q=SELECT+Id+FROM+Account+FOR+VIEW` }],
+    ['SOQL second q param', { method: 'GET', path: `${V}/query?q=SELECT+Id+FROM+Account&q=SELECT+Id+FROM+Account+FOR+VIEW` }],
+    ['query job FOR VIEW', { method: 'POST', path: `${V}/jobs/query`, body: j({ operation: 'query', query: 'SELECT Id FROM Account FOR VIEW' }) }],
+    ['query job UPDATE VIEWSTAT', { method: 'POST', path: `${V}/jobs/query`, body: j({ operation: 'queryAll', query: 'SELECT Id FROM FAQ__kav UPDATE VIEWSTAT' }) }],
+    [
+      'composite batch with FOR VIEW',
+      { method: 'POST', path: `${V}/composite/batch`, body: j({ batchRequests: [{ method: 'GET', url: `v62.0/query?q=${encodeURIComponent('SELECT Id FROM Account FOR VIEW')}` }] }) },
+    ],
   ];
 
   it.each(writes)('%s', (_name, req) => blocked(req));

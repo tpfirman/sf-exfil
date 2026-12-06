@@ -60,7 +60,8 @@ export function createApi(token: string, fetchImpl: typeof fetch = (...a) => fet
     deleteProfile: (name: string) => req<{ ok: true }>('DELETE', `/profiles/${enc(name)}`),
     listDirs: (path?: string) => req<DirListing>('GET', `/fs/list${path ? `?path=${enc(path)}` : ''}`),
     mkdir: (parent: string, name: string) => req<{ path: string }>('POST', '/fs/mkdir', { parent, name }),
-    openFolder: (path: string) => req<{ ok: true }>('POST', '/open-folder', { path }),
+    /** Opens the current run's output folder (the server decides which folder). */
+    openFolder: () => req<{ ok: true }>('POST', '/runs/current/open-folder'),
     diag: () => req<{ text: string }>('GET', '/diag'),
 
     /** Stream run events after `after`, calling `onEvent` for each, until the server ends the stream. */

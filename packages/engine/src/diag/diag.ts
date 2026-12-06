@@ -29,8 +29,17 @@ export function sanitizeError(e: unknown, now: Date = new Date()): DiagError {
   };
 }
 
+/** Environment variable that moves sf-exfil's state folder (profiles, cache, last error). */
+export const STATE_DIR_ENV = 'SF_EXFIL_STATE_DIR';
+
+/**
+ * sf-exfil's own state: profiles, the describe cache, the last error, the UI's launch file.
+ * `~/.sf-exfil` unless SF_EXFIL_STATE_DIR names another folder (the test suite points it at a
+ * temporary folder so tests never touch a real one).
+ */
 export function stateDir(): string {
-  return path.join(os.homedir(), '.sf-exfil');
+  const override = process.env[STATE_DIR_ENV];
+  return override ? path.resolve(override) : path.join(os.homedir(), '.sf-exfil');
 }
 
 /** Keep the most recent failure (sanitised) so `sf exfil diag` can include it. Best effort. */

@@ -1,6 +1,8 @@
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { type DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
+import { makePrivate, PRIVATE_DIR } from '../util/private-fs.js';
+import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
+import { createLockedInstance, loadCrypto, lockConfiguration, setTempDirectory } from './duckdb-instance.js';
 import type { Cell, RecordBatch } from '../query/source.js';
 import { duckdb, logicalType, quoteIdent, quoteLiteral } from './type-mapper.js';
 import {
@@ -129,11 +131,17 @@ export class DuckDbWriter implements Writer {
   }
 
   public async open(): Promise<void> {
-    await mkdir(this.ctx.outDir, { recursive: true });
-    this.#instance = await DuckDBInstance.create(':memory:');
+    await mkdir(this.ctx.outDir, { recursive: true, mode: PRIVATE_DIR });
+    // Updated in place: an older run may have left the file readable by others.
+    await makePrivate(this.outputPath);
+    this.#instance = await createLockedInstance();
     const c = await this.#instance.connect();
+    // Before ATTACH, so a missing extension fails here rather than after data has been exported.
+    if (this.ctx.password) await loadCrypto(c);
     const key = this.ctx.password ? ` (ENCRYPTION_KEY ${quoteLiteral(this.ctx.password)})` : '';
     await c.run(`ATTACH ${quoteLiteral(this.outputPath)} AS ${CATALOG}${key}`);
+    await setTempDirectory(c, path.join(this.ctx.workDir, 'duckdb-tmp'));
+    await lockConfiguration(c);
     await useCatalog(c);
     await c.run(`CREATE TABLE IF NOT EXISTS "_runs" (
       run_id VARCHAR PRIMARY KEY, started_at TIMESTAMP, finished_at TIMESTAMP, status VARCHAR,
@@ -194,6 +202,7 @@ export class DuckDbWriter implements Writer {
     await m.run();
     await c.run('CHECKPOINT');
     await this.dispose();
+    await makePrivate(`${this.outputPath}.wal`);
     const outputs = [this.outputPath];
     if (input.filesDir && this.ctx.password) {
       const filesZip = path.join(this.ctx.outDir, `${this.ctx.baseName}-files.zip`);

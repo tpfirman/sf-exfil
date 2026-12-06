@@ -30,3 +30,5 @@ oclif.manifest.json
 # sf CLI local state (tools/seed-org)
 .sf/
 .sfdx/
+tmp/
+scratch/

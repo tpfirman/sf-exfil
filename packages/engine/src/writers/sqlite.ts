@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { makePrivate, PRIVATE_DIR } from '../util/private-fs.js';
 import type BetterSqlite3 from 'better-sqlite3-multiple-ciphers';
 import type { Cell, RecordBatch } from '../query/source.js';
 import { logicalType, quoteIdent, sqlite } from './type-mapper.js';
@@ -102,7 +103,9 @@ export class SqliteWriter implements Writer {
   }
 
   public async open(): Promise<void> {
-    await mkdir(this.ctx.outDir, { recursive: true });
+    await mkdir(this.ctx.outDir, { recursive: true, mode: PRIVATE_DIR });
+    // Updated in place: an older run may have left the file readable by others.
+    await makePrivate(this.outputPath);
     const Database = require('better-sqlite3-multiple-ciphers') as typeof BetterSqlite3;
     const db = new Database(this.outputPath);
     if (this.ctx.password) applySqliteKey(db, this.ctx.password);
