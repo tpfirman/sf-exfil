@@ -100,6 +100,11 @@ export function DestinationStep(props: {
             </Field>
           </div>
         ) : null}
+        {value.encrypt && value.writer === 'duckdb' ? (
+          <Alert kind="info" title="One-time download">
+            Encrypted DuckDB files need DuckDB&apos;s httpfs extension, downloaded once from extensions.duckdb.org the first time. Offline? Choose SQLite.
+          </Alert>
+        ) : null}
         {value.encrypt ? (
           <Alert kind="warning" title="Plaintext while the export runs">
             Until the export finishes, {value.writer === 'csv-zip' ? 'CSV parts and downloaded files' : 'downloaded files'} sit unencrypted in the output

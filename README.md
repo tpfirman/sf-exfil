@@ -99,7 +99,7 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
 - **Encryption** (`--encrypt`):
   - CSV zip: AES-256 zip
   - SQLite: SQLCipher v4
-  - DuckDB: native encryption
+  - DuckDB: native encryption. It needs DuckDB's `httpfs` extension, which is downloaded once from `extensions.duckdb.org` on first use; offline, choose SQLite instead. This is the only download sf-exfil makes from anywhere other than Salesforce. `sf exfil diag` shows whether it is installed.
   - Downloaded files: an AES-256 `<name>-files.zip` alongside the database
   - **While a run is in progress**, CSV parts and downloaded files are unencrypted in the output folder. They are private to you and deleted when the run finishes, but deleted files can be recovered from the disk. For sensitive data, use an output folder on an encrypted disk.
 

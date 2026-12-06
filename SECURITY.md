@@ -7,7 +7,7 @@ sf-exfil handles access to Salesforce orgs and exports of business data. Please 
 - **Read-only.** Every Salesforce request passes through an allowlist (`SafeConnection`). Anything that could create, update or delete org data is rejected before it is sent, as are SOQL clauses that write metadata (`UPDATE VIEWSTAT`, `FOR VIEW` and the like). Unit tests cover this.
 - **Tokens stay in memory.** Access tokens come from the sf CLI at run start and are never written to journals, manifests, logs or profiles.
 - **The local UI server** (`sf exfil ui`) is reachable only from this computer. See below.
-- **No telemetry.** Nothing is sent anywhere except to your Salesforce org.
+- **No telemetry.** Nothing is sent anywhere except to your Salesforce org, with one exception: encrypted DuckDB output needs DuckDB's signed `httpfs` extension, which DuckDB downloads once from `extensions.duckdb.org` the first time you use it (no org data is sent). Otherwise sf-exfil stops DuckDB from installing or loading extensions on its own, and locks its settings once the database is open.
 - **Encryption passwords** are never stored.
 
 ## The local UI server
