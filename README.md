@@ -9,7 +9,12 @@
 - Writes to **zipped CSV**, **DuckDB** or **SQLite**, with optional encryption.
 - Exports Files (ContentVersion), Attachments and Notes, with checksums.
 
-> Status: early development (pre-release). Install it from source (below); it is not published to npm.
+> **Status: pre-release.** Install it from source (below); it is not published to npm.
+> - It has been run end to end against one Developer Edition org, not yet against large or production orgs. **Try it on a sandbox first.**
+> - Builds and unit tests run on Linux, macOS and Windows; a full install and export has so far been done on Linux only.
+> - Very long exports may stop if your sf CLI session needs refreshing mid-run. The run pauses cleanly; re-run the same command to resume.
+>
+> Bug reports and feedback are welcome as GitHub issues. Report security problems privately: see [SECURITY.md](SECURITY.md).
 
 ## Prerequisites
 
@@ -83,6 +88,8 @@ Other `sf exfil run` options:
 
 `sf exfil run --help` lists them all. With `--encrypt`, the password comes from `SF_EXFIL_PASSWORD`, or you're asked for it twice.
 
+sf-exfil keeps profiles, a cache of object descriptions and the last error (for `sf exfil diag`) in `~/.sf-exfil`. Set `SF_EXFIL_STATE_DIR` to use another folder.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Complete |
@@ -116,6 +123,7 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
 - **Read-only.** A request allowlist blocks anything that could change org data, before it is sent.
 - **API limits.** Before any export work, the run reads your org's actual daily API allowance. It doesn't start unless its estimate, plus a 25% margin, fits in what's left above a safety floor (20% by default, `safetyFloorPct`). If the allowance can't be read, it doesn't start. During the run it pauses if the remaining allowance drops below the floor, so your other integrations keep working.
 - **Live data.** Expected and exported counts can differ slightly, because the org is live while the export runs.
+- **Your machine.** The files an export writes are readable only by you, the local UI is reachable only from this computer, and downloaded files never land outside the output folder. [SECURITY.md](SECURITY.md) has the details and how to report a problem.
 
 ## Development
 

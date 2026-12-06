@@ -2,7 +2,7 @@
 
 Read-only Salesforce data export tool, delivered as an **sf CLI plugin** with a TypeScript engine (and, later, a local web UI). MIT. The repo is private now and **will be published**, so treat everything committed as public.
 
-Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [docs/spikes.md](docs/spikes.md).
+Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike findings: [docs/spikes.md](docs/spikes.md).
 
 ## Toolchain
 - Node 22 LTS and pnpm 10, pinned in `.mise.toml`. mise is installed user-local at `~/.local/bin/mise`.
@@ -133,7 +133,7 @@ Design source of truth: [initial-Plan.md](initial-Plan.md). Spike findings: [doc
   - Default output folder: `~/sf-exfil/{alias}`
   - DB file name: `{alias}` (updated in place)
   - CSV zip name: `{alias}-{date}`
-- The encryption password comes from `SF_EXFIL_PASSWORD`, or is prompted twice with `secretPrompt`. It must be at least 8 characters.
+- The encryption password comes from `SF_EXFIL_PASSWORD`, or is prompted twice with `secretPrompt`. It must be at least 12 characters (`MIN_PASSWORD_LENGTH` and `passwordProblem` in `engine/src/util/password.ts`; the UI keeps a copy that a test checks).
 - Failures save a sanitised `~/.sf-exfil/last-error.json` (type and file-name-only stack, no message). `diag` prints it.
 - Local try-out: run `pnpm build` from the repo root, because the mise shims only work inside the repo. Then `sf exfil …` uses the linked plugin.
 
@@ -160,6 +160,8 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
   - Notes need Setup > Notes Settings.
 - [x] M2 UI: `sf exfil ui`, the server, and the React wizard (org, data, options, destination, review, progress, report).
 - [x] Security review fixes (2026-12-06): route-scoped token check, launch/session tokens, scoped open-folder, CSV formula escaping, private output permissions, SOQL clause guard, `getConnection` lint rule, SHA-pinned actions.
+- [x] Second security pass (2026-12-06): server-supplied IDs validated before use in file paths (`util/sf-id.ts`, `insideDir`), browser opened via a 0600 redirect file with an alarm on a reused opener link, DuckDB locked down (explicit `httpfs` for encryption, private temp folder), 12-character passwords, from-source install only, tests isolated from `~/.sf-exfil`. Fork PRs need approval before CI runs.
+- [ ] Open, low: the printed launch link is reusable until the server stops; downloaded files carry no Mark-of-the-Web/quarantine flag.
 - [ ] Still to do:
   - A custom object with compound, currency and time fields in the seed
   - Phase 0 auth and refresh spikes
@@ -187,7 +189,7 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
 - Native deps are ABI-independent (N-API prebuilds). Keep `onlyBuiltDependencies: []` in `pnpm-workspace.yaml`, because listing better-sqlite3 forces a failing node-gyp build.
 - SQLite encryption uses `PRAGMA cipher='sqlcipher'; PRAGMA legacy=4; PRAGMA key=...`. DuckDB uses `ATTACH ... (ENCRYPTION_KEY ...)`.
 - Bulk 2.0 results are kept for 7 days. On resume, re-run a job that is older than about 6.5 days or returns 404.
-- **Third-party plugin signing is impossible.** plugin-trust only accepts keys hosted on developer.salesforce.com or cli-assets.heroku.com. Release unsigned with npm provenance and document `sf plugins trust allowlist add --name sf-exfil`.
+- **Third-party plugin signing is impossible.** plugin-trust only accepts keys hosted on developer.salesforce.com or cli-assets.heroku.com. If it is ever published to npm: release unsigned with npm provenance and document `sf plugins trust allowlist add --name sf-exfil`. For now it is installed from source (`sf plugins link`), which needs no signature.
 - The plugin is linked into the local sf CLI (`sf plugins link packages/plugin`). Run `pnpm build` first, because the linked ESM plugin runs from `dist/`.
 
 ## Performance (benchmarked 2026-11-30, 200k rows × 20 cols)
