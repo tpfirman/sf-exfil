@@ -1,0 +1,64 @@
+name: Feature request
+description: Suggest an idea or improvement for sf-exfil.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Some ground rules shape what sf-exfil can take on:
+
+        - **Read-only, always.** sf-exfil never writes to an org, so features that create, update or delete org data (or run Apex) won't be accepted.
+        - **Your existing sf CLI login.** No Connected Apps, stored tokens or extra credentials.
+        - **No telemetry.** Nothing is sent anywhere except your Salesforce org.
+
+        **This issue is public.** Don't include org data, usernames, org IDs or instance URLs.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the situation and why the current behaviour falls short.
+      placeholder: When I export ..., I need ..., but today ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+      description: The behaviour, command, flag or UI change you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+      description: Workarounds you use today, or other ways this could work.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Web UI
+        - Command line
+        - Output formats (CSV, SQLite, DuckDB)
+        - Files, Attachments and Notes
+        - Object discovery and selection
+        - API limits and performance
+        - Encryption and security
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched existing issues and this hasn't been suggested yet.
+          required: true
+        - label: This feature keeps sf-exfil read-only.
+          required: true

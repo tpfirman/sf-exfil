@@ -1,0 +1,111 @@
+name: Bug report
+description: Something in sf-exfil doesn't work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+
+        **This issue is public.** Don't paste org data, record values, usernames, org IDs, instance URLs, access tokens or encryption passwords. Replace them with fakes such as `00D000000000000AAA`, `user@example.com` and `https://example.my.salesforce.com`.
+
+        **Security problems** (anything that could expose data, tokens or your computer, or write to an org) must not be reported here. Use [Report a vulnerability](https://github.com/tpfirman/sf-exfil/security/advisories/new) instead; see SECURITY.md.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What went wrong, and any error message you saw.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The command you ran (with flags), or the steps you took in the web UI.
+      placeholder: |
+        1. sf exfil run -o myOrg --preset business --writer sqlite
+        2. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Where did it happen?
+      options:
+        - Command line (sf exfil run)
+        - Web UI (sf exfil ui)
+        - sf exfil objects list
+        - sf exfil profile init
+        - sf exfil diag
+        - Installing or building from source
+    validations:
+      required: true
+
+  - type: dropdown
+    id: writer
+    attributes:
+      label: Output format
+      options:
+        - DuckDB
+        - SQLite
+        - CSV zip
+        - Not relevant
+    validations:
+      required: true
+
+  - type: dropdown
+    id: encrypted
+    attributes:
+      label: Was encryption on?
+      options:
+        - "No"
+        - "Yes"
+        - Not relevant
+
+  - type: dropdown
+    id: org
+    attributes:
+      label: Org type
+      options:
+        - Sandbox
+        - Developer Edition or Trailhead playground
+        - Scratch org
+        - Production
+        - Not relevant
+
+  - type: textarea
+    id: diag
+    attributes:
+      label: Output of `sf exfil diag`
+      description: |
+        Versions of sf-exfil, the sf CLI, Node and your OS, plus the type of the last error. It contains no org data, but please check it before posting.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: manifest
+    attributes:
+      label: Anything else? (optional)
+      description: |
+        For example, the relevant lines of the run summary or the manifest's `warnings` and `notExported`. Remove org data first: object and field names are usually fine, record values are not.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed org data, usernames, org IDs, instance URLs, tokens and passwords from this report.
+          required: true
+        - label: This is not a security problem (those go to Report a vulnerability).
+          required: true

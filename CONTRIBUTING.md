@@ -4,8 +4,8 @@ Bug fixes, features and documentation improvements are welcome. This guide cover
 
 ## Before you start
 
-- **Bugs:** open an issue first if one doesn't exist. Include what you ran, what you expected, what happened, and the output of `sf exfil diag`. That output is sanitised and contains no org data.
-- **Features or larger changes:** open an issue describing the idea before writing much code, so we can agree on the approach.
+- **Bugs:** open an issue with the **Bug report** form if one doesn't exist. It asks for what you ran, what you expected, what happened, and the output of `sf exfil diag`. That output is sanitised and contains no org data, but check anything else you paste: issues are public.
+- **Features or larger changes:** open an issue with the **Feature request** form before writing much code, so we can agree on the approach. Features must keep sf-exfil read-only.
 - **Security problems:** don't open a public issue. Report them privately as described in [SECURITY.md](SECURITY.md).
 
 ## Set up
