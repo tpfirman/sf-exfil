@@ -2,7 +2,7 @@ import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { makePrivate, PRIVATE_DIR } from '../util/private-fs.js';
 import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
-import { createLockedInstance, loadCrypto, lockConfiguration } from './duckdb-instance.js';
+import { createLockedInstance, loadCrypto, lockConfiguration, setTempDirectory } from './duckdb-instance.js';
 import type { Cell, RecordBatch } from '../query/source.js';
 import { duckdb, logicalType, quoteIdent, quoteLiteral } from './type-mapper.js';
 import {
@@ -140,6 +140,7 @@ export class DuckDbWriter implements Writer {
     if (this.ctx.password) await loadCrypto(c);
     const key = this.ctx.password ? ` (ENCRYPTION_KEY ${quoteLiteral(this.ctx.password)})` : '';
     await c.run(`ATTACH ${quoteLiteral(this.outputPath)} AS ${CATALOG}${key}`);
+    await setTempDirectory(c, path.join(this.ctx.workDir, 'duckdb-tmp'));
     await lockConfiguration(c);
     await useCatalog(c);
     await c.run(`CREATE TABLE IF NOT EXISTS "_runs" (

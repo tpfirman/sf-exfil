@@ -1,7 +1,7 @@
 import type { DuckDBConnection } from '@duckdb/node-api';
 import { describe, expect, it } from 'vitest';
 import { SfExfilError } from '../errors.js';
-import { createLockedInstance, loadCrypto, lockConfiguration } from './duckdb-instance.js';
+import { createLockedInstance, loadCrypto, lockConfiguration, setTempDirectory } from './duckdb-instance.js';
 
 const setting = async (conn: DuckDBConnection, name: string) =>
   (await conn.runAndReadAll(`SELECT current_setting('${name}')`)).getRows()[0]?.[0];
@@ -14,7 +14,10 @@ describe('locked DuckDB instance', () => {
       expect(await setting(conn, 'autoinstall_known_extensions')).toBe(false);
       expect(await setting(conn, 'autoload_known_extensions')).toBe(false);
       expect(await setting(conn, 'allow_community_extensions')).toBe(false);
+      await setTempDirectory(conn, "/out/it's/.sf-exfil/duckdb-tmp");
+      expect(await setting(conn, 'temp_directory')).toBe("/out/it's/.sf-exfil/duckdb-tmp");
       await lockConfiguration(conn);
+      await expect(conn.run("SET temp_directory = '/tmp/elsewhere'")).rejects.toThrow(/locked/);
       await expect(conn.run('SET autoinstall_known_extensions = true')).rejects.toThrow(/locked/);
       await expect(conn.run('SET allow_community_extensions = true')).rejects.toThrow(/locked/);
     } finally {

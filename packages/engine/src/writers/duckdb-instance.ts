@@ -40,6 +40,15 @@ export async function loadCrypto(conn: DuckDBConnection): Promise<void> {
   }
 }
 
+/**
+ * Spill to the run's private work folder. DuckDB's default for an in-memory main database is `.tmp`
+ * in the current directory, wherever `sf` was started, which would put org data outside the
+ * output folder.
+ */
+export async function setTempDirectory(conn: DuckDBConnection, dir: string): Promise<void> {
+  await conn.run(`SET temp_directory = '${dir.replace(/'/g, "''")}'`);
+}
+
 /** Freeze the instance's settings so nothing later can change them. */
 export async function lockConfiguration(conn: DuckDBConnection): Promise<void> {
   await conn.run('SET lock_configuration = true');
