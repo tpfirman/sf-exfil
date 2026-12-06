@@ -1,0 +1,11 @@
+# Updates for the pinned GitHub Actions only. npm dependencies are updated by hand, using releases
+# at least two weeks old whose published diff has been reviewed.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 5
