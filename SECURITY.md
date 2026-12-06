@@ -35,6 +35,15 @@ sf-exfil handles access to Salesforce orgs and exports of business data. Please 
 - **Private to you:** an export runs with a umask of `077`. The output folder (when sf-exfil creates it), databases and their journal files, CSV parts, downloaded files and the manifest can't be read by other users on the same computer. A database updated in place is made private again even if an older version left it readable. Folders you already had keep their permissions.
 - **CSV and spreadsheets:** org data can come from outsiders (web forms, email-to-case, community users). CSV cells that would run as a spreadsheet formula get a leading `'`, so opening an export in Excel, LibreOffice or Google Sheets can't run them. The manifest records this (`csvFormulasEscaped`). The database writers keep exact values.
 
+## Encryption strength
+
+- **Passwords** must be at least 12 characters, checked by the CLI, the UI and the engine itself. A passphrase of several words is best.
+- **SQLite** (SQLCipher v4) derives its key with PBKDF2-HMAC-SHA512 and 256,000 rounds, and encrypts everything in the file. Choose it for sensitive data.
+- **CSV zips** (and the `-files.zip` beside an encrypted database) use WinZip AES-256 (AE-2), the format most zip tools can open. Two limits come with it:
+  - The key is derived with only 1,000 rounds of PBKDF2-SHA1, so offline guessing is fast. Password length is the main defence.
+  - Entry names are not encrypted. Anyone with the file can see object names and downloaded file names (for example `files/<id>/<id>_Termination letter.pdf`) without the password.
+- **DuckDB** uses its native AES encryption with OpenSSL from the `httpfs` extension (see "No telemetry" above).
+
 ## Known limitation: plaintext while a run is in progress
 
 With encryption enabled, the *final* outputs are encrypted. While a run is in progress, however, CSV staging parts (CSV output) and downloaded files are written unencrypted under the output folder (`.sf-exfil/` and `files/`).

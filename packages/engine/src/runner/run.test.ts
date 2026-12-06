@@ -350,11 +350,14 @@ describe('runExport', () => {
   });
 
   it('encrypts outputs and does not write a plaintext manifest', async () => {
-    const r = await runExport(cfg({ encrypt: true }), deps(org(), { password: 'hunter22' }));
+    const r = await runExport(cfg({ encrypt: true }), deps(org(), { password: 'hunter22-but-longer' }));
     expect(r.outputs).toEqual([path.join(dir, 'out', 'export.sqlite')]);
     expect(await readdir(path.join(dir, 'out'))).not.toContain('export.manifest.json');
-    expect(readSqliteTable(r.outputs[0] as string, 'Account', 'hunter22').rows).toHaveLength(5);
+    expect(readSqliteTable(r.outputs[0] as string, 'Account', 'hunter22-but-longer').rows).toHaveLength(5);
     await expect(runExport(cfg({ encrypt: true }), deps(org()))).rejects.toThrow(/password/);
+    // A short password is refused before anything is written, whichever front end sent it.
+    await expect(runExport(cfg({ encrypt: true, outDir: path.join(dir, 'short') }), deps(org(), { password: 'eleven-char' }))).rejects.toThrow(/12 characters/);
+    await expect(readdir(path.join(dir, 'short'))).rejects.toThrow();
   });
 
   it('never sends a request outside the read-only allowlist', async () => {

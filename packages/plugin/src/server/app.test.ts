@@ -295,7 +295,7 @@ describe('runs', () => {
     });
     const { call, runs } = setup({ runExport });
     const secret = 'correct horse battery';
-    expect((await call('POST', '/api/runs', { org: 'dev', profile: profile({ encrypt: true }), password: 'short' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/runs', { org: 'dev', profile: profile({ encrypt: true }), password: 'eleven-char' })).statusCode).toBe(400);
     const start = await call('POST', '/api/runs', { org: 'dev', profile: profile({ encrypt: true }), password: secret });
     expect(start.statusCode).toBe(202);
     expect((await call('POST', '/api/runs', { org: 'dev', profile: profile() })).statusCode).toBe(409);

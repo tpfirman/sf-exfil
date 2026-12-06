@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createApi, parseBlock } from './api.js';
-import { passwordProblem } from './components/DestinationStep.js';
+import { MIN_PASSWORD_LENGTH as ENGINE_MIN } from '@sf-exfil/engine';
+import { MIN_PASSWORD_LENGTH, passwordProblem } from './components/DestinationStep.js';
 import { EMPTY_PROGRESS, reduceEvent, summarise } from './progress.js';
 import { presetNames, profileSelection, selectionFromProfile } from './selection.js';
 import { bootSession, SESSION_KEY } from './session.js';
@@ -85,9 +86,10 @@ describe('wizard ⇄ profile', () => {
 
   it('checks the encryption password', () => {
     expect(passwordProblem(false, '', '')).toBeNull();
-    expect(passwordProblem(true, 'short', 'short')).toMatch(/8 characters/);
-    expect(passwordProblem(true, 'long enough', 'long enougH')).toMatch(/do not match/);
-    expect(passwordProblem(true, 'long enough', 'long enough')).toBeNull();
+    expect(MIN_PASSWORD_LENGTH).toBe(ENGINE_MIN);
+    expect(passwordProblem(true, 'eleven-char', 'eleven-char')).toMatch(/12 characters/);
+    expect(passwordProblem(true, 'long enough!', 'long enougH!')).toMatch(/do not match/);
+    expect(passwordProblem(true, 'long enough!', 'long enough!')).toBeNull();
   });
 });
 

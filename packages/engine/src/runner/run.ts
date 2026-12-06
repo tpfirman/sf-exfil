@@ -11,6 +11,7 @@ import type { SObjectDescribe } from '../discovery/types.js';
 import { ApiError, ApiLimitError, AuthError, CancelledError, SfExfilError, WriteBlockedError } from '../errors.js';
 import { isRetryable } from '../http/retry.js';
 import { type OrgLimits, readLimits, SafetyFloor } from '../limits/limits.js';
+import { passwordProblem } from '../util/password.js';
 import { withPrivateUmask, writePrivateFile } from '../util/private-fs.js';
 import { CSV_FORMULA_NOTE, LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
 import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, type PlanOptions, planObject } from '../planner/plan.js';
@@ -289,6 +290,8 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps): Promise<RunResul
     emit({ type: 'warning', message });
   };
   if (cfg.encrypt && !deps.password) throw new SfExfilError('Encryption was requested but no password was provided.');
+  const pwProblem = cfg.encrypt && deps.password ? passwordProblem(deps.password) : null;
+  if (pwProblem) throw new SfExfilError(pwProblem);
 
   try {
     const planned = await planExport(cfg, { ...deps, onEvent: emit });

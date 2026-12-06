@@ -10,9 +10,12 @@ const WRITERS: Array<{ id: Writer; title: string; text: string }> = [
   { id: 'csv-zip', title: 'CSV zip', text: 'A dated zip of CSV files per run, a snapshot you can open anywhere.' },
 ];
 
+/** The engine's MIN_PASSWORD_LENGTH; the UI can't import engine code, and a test keeps them equal. */
+export const MIN_PASSWORD_LENGTH = 12;
+
 export function passwordProblem(encrypt: boolean, pw: string, pw2: string): string | null {
   if (!encrypt) return null;
-  if (pw.length < 8) return 'Use at least 8 characters.';
+  if (pw.length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
   if (pw !== pw2) return 'The passwords do not match.';
   return null;
 }
@@ -92,13 +95,19 @@ export function DestinationStep(props: {
         />
         {value.encrypt ? (
           <div className="grid-2 indent">
-            <Field label="Password" hint="Never saved. You'll need it to open the output.">
+            <Field label="Password" hint="At least 12 characters; a passphrase of several words is best. Never saved. You'll need it to open the output.">
               {(id) => <input id={id} type="password" autoComplete="new-password" value={props.password} onChange={(e) => props.onPassword(e.target.value)} />}
             </Field>
             <Field label="Repeat password" error={props.password && pw2 ? pwProblem : null}>
               {(id) => <input id={id} type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} />}
             </Field>
           </div>
+        ) : null}
+        {value.encrypt && value.writer === 'csv-zip' ? (
+          <Alert kind="warning" title="What a zip password protects">
+            The file contents are encrypted, but the names inside the zip (object names and file names) can be read without the password, and the
+            zip format makes passwords quick to guess. For sensitive data, choose SQLite with a long passphrase.
+          </Alert>
         ) : null}
         {value.encrypt && value.writer === 'duckdb' ? (
           <Alert kind="info" title="One-time download">

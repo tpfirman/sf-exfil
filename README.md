@@ -96,11 +96,12 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
   - Cells that a spreadsheet would run as a formula (text starting with `=`, `+`, `-`, `@`, a tab or a carriage return, but not plain numbers) get a leading `'`, so opening the CSV in Excel, LibreOffice or Google Sheets can't run data from the org. Use DuckDB or SQLite if you need the exact values.
 - **Files**: `files/<ContentDocumentId>/<VersionId>_<name>`, with Notes saved as `.html` and Attachments under `files/Attachment/<ParentId>/`. The MD5 is checked against Salesforce's checksum, and a SHA-256 is recorded too.
 - **Manifest**: `<alias>.manifest.json` beside the output (unencrypted runs) lists expected and exported counts per object, the queries used, skipped fields, warnings and the API calls used.
-- **Encryption** (`--encrypt`):
-  - CSV zip: AES-256 zip
-  - SQLite: SQLCipher v4
+- **Encryption** (`--encrypt`): the password must be at least 12 characters; a passphrase of several words is best. It is never stored.
+  - CSV zip: AES-256 zip (WinZip AE-2). The names inside the zip (object names, file names) stay readable without the password, and the format derives its key with only 1,000 rounds of PBKDF2-SHA1, so short passwords are quick to guess. For sensitive data, prefer SQLite.
+  - SQLite: SQLCipher v4 (PBKDF2-HMAC-SHA512, 256,000 rounds)
   - DuckDB: native encryption. It needs DuckDB's `httpfs` extension, which is downloaded once from `extensions.duckdb.org` on first use; offline, choose SQLite instead. This is the only download sf-exfil makes from anywhere other than Salesforce. `sf exfil diag` shows whether it is installed.
-  - Downloaded files: an AES-256 `<name>-files.zip` alongside the database
+  - Downloaded files: an AES-256 `<name>-files.zip` alongside the database (the same zip limits apply: file names are readable)
+  - Pre-release note: outputs encrypted earlier with a password shorter than 12 characters can't be updated in place; write to a new file name or folder.
   - **While a run is in progress**, CSV parts and downloaded files are unencrypted in the output folder. They are private to you and deleted when the run finishes, but deleted files can be recovered from the disk. For sensitive data, use an output folder on an encrypted disk.
 
 ### Safety

@@ -13,6 +13,7 @@ import {
   type OrgInfo,
   type OrgSummary,
   parseProfile,
+  passwordProblem,
   planExport,
   type Profile,
   readLimits,
@@ -245,7 +246,8 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
       let password: string | undefined;
       if (cfg.encrypt) {
         password = typeof body.password === 'string' ? body.password : '';
-        if (password.length < 8) throw new BadRequestError('Use an encryption password of at least 8 characters.');
+        const problem = passwordProblem(password);
+        if (problem) throw new BadRequestError(problem);
       }
       if (runs.active) throw new RunConflictError();
       const { conn, info } = await connect(org);
