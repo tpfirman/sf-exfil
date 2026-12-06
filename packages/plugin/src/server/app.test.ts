@@ -73,7 +73,7 @@ describe('local server security', () => {
       ['PUT', '/profiles/evil', { profile: {} }],
       ['DELETE', '/profiles/evil'],
       ['POST', '/runs', { org: 'dev', profile: profile() }],
-      ['POST', '/open-folder', { path: path.join(dir, 'Backups') }],
+      ['POST', '/runs/current/open-folder'],
     ];
     for (const prefix of prefixes) {
       for (const [method, route, payload] of routes) {
@@ -264,8 +264,8 @@ describe('profiles and local folders', () => {
     expect((await call('GET', '/api/profiles/Weekly backup')).statusCode).toBe(404);
   });
 
-  it('lists folders only, creates folders and opens existing ones', async () => {
-    const { call, openFolder } = setup();
+  it('lists folders only and creates folders', async () => {
+    const { call } = setup();
     await mkdir(path.join(dir, 'Backups'));
     await writeFile(path.join(dir, 'secret.txt'), 'x');
     const list = (await call('GET', `/api/fs/list?path=${encodeURIComponent(dir)}`)).json();
@@ -276,10 +276,18 @@ describe('profiles and local folders', () => {
 
     expect((await call('POST', '/api/fs/mkdir', { parent: dir, name: 'New' })).json().path).toBe(path.join(dir, 'New'));
     expect((await call('POST', '/api/fs/mkdir', { parent: dir, name: '../up' })).statusCode).toBe(400);
+  });
 
-    expect((await call('POST', '/api/open-folder', { path: path.join(dir, 'nope') })).statusCode).toBe(404);
-    expect((await call('POST', '/api/open-folder', { path: path.join(dir, 'Backups') })).statusCode).toBe(200);
-    expect(openFolder).toHaveBeenCalledWith(path.join(dir, 'Backups'));
+  it("opens only the current run's output folder, never a caller-chosen path", async () => {
+    const { call, runs, openFolder } = setup();
+    expect((await call('POST', '/api/runs/current/open-folder')).statusCode).toBe(409);
+    expect((await call('POST', '/api/open-folder', { path: dir })).statusCode).toBe(404);
+    await call('POST', '/api/runs', { org: 'dev', profile: profile() });
+    await runs.settled();
+    const r = await call('POST', '/api/runs/current/open-folder', { path: '/Applications/Calculator.app' });
+    expect(r.statusCode).toBe(200);
+    expect(openFolder).toHaveBeenCalledTimes(1);
+    expect(openFolder).toHaveBeenCalledWith(path.join(dir, 'out'));
   });
 
   it('returns sanitised diagnostics', async () => {

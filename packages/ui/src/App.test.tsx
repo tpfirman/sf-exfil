@@ -133,7 +133,7 @@ describe('UI wizard', () => {
     fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Filter objects' })).getByRole('radio', { name: 'All' }));
     screen.getByRole('cell', { name: 'Account' });
     fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
-    expect(raw.openFolder).toHaveBeenCalledWith('/home/u/sf-exfil/dev');
+    expect(raw.openFolder).toHaveBeenCalledWith();
   });
 
   it('rejoins a run that is already going when the page loads', async () => {

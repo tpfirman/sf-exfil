@@ -274,10 +274,14 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
       const body = (req.body ?? {}) as { parent?: unknown; name?: unknown };
       return { path: await makeDir(requireString(body.parent, 'parent'), requireString(body.name, 'name'), deps.home) };
     });
-    api.post('/open-folder', async (req) => {
-      const dir = path.resolve(requireString((req.body as { path?: unknown } | undefined)?.path, 'path'));
+    // Opens only the current run's output folder: never a caller-chosen path, which on macOS could
+    // be an .app bundle that `open` would launch.
+    api.post('/runs/current/open-folder', async () => {
+      const run = runs.snapshot();
+      if (!run) throw new RunStateError('There is no export in this session yet.');
+      const dir = path.resolve(run.config.outDir);
       const s = await stat(dir).catch(() => undefined);
-      if (!s?.isDirectory()) throw new NotFoundError('That folder does not exist.');
+      if (!s?.isDirectory()) throw new NotFoundError('The output folder does not exist yet.');
       await deps.openFolder(dir);
       return { ok: true };
     });

@@ -69,7 +69,7 @@ export function ReportStep({ api, run, onNew }: { api: Api; run: RunSnapshot; on
           <Button
             kind="primary"
             onClick={() =>
-              api.openFolder(run.config.outDir).then(
+              api.openFolder().then(
                 () => setMessage(null),
                 (e: unknown) => setMessage({ kind: 'error', text: errorText(e) }),
               )
