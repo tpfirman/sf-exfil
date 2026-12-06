@@ -5,8 +5,12 @@ import { type OrgInfo, type RunConfig, type RunDeps, type RunResult, SafeConnect
 import { FakeOrg, fields, makeRecords, NO_WAIT } from '@sf-exfil/engine/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type ServerDeps } from './app.js';
+import { SessionTokens } from './sessions.js';
 
 const TOKEN = 'test-token-0123456789';
+/** Launch tokens: the printed (reusable) link and the browser opener's (single-use) link. */
+const LAUNCH = 'launch-token-0123456789';
+const OPENER = 'opener-token-0123456789';
 const PORT = 4317;
 const HOST = `127.0.0.1:${PORT}`;
 const ORG: OrgInfo = { orgId: '00D000000000000AAA', username: 'user@example.com', instanceUrl: 'https://example.my.salesforce.com', apiVersion: '62.0', isSandbox: false };
@@ -32,7 +36,7 @@ function setup(over: Partial<ServerDeps> = {}) {
   const login = vi.fn(async () => {});
   const openFolder = vi.fn(async () => {});
   const deps: ServerDeps = {
-    token: TOKEN,
+    tokens: new SessionTokens({ printed: LAUNCH, opener: OPENER }),
     port: () => PORT,
     toolVersion: '0.0.0-test',
     sfCli: '@salesforce/cli@0.0.0',
@@ -48,9 +52,18 @@ function setup(over: Partial<ServerDeps> = {}) {
     ...over,
   };
   const { app, runs } = createApp(deps);
-  const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
-    app.inject({ method, url, headers: { host: HOST, authorization: `Bearer ${TOKEN}`, ...headers }, ...(payload !== undefined ? { payload: payload as object } : {}) });
-  return { app, runs, call, o, login, openFolder };
+  const claim = (launch: string) => app.inject({ method: 'POST', url: '/api/session/claim', headers: { host: HOST, authorization: `Bearer ${launch}` } });
+  // Like the browser: exchange the printed link's launch token for a session token on first use.
+  let session: Promise<string> | undefined;
+  const sessionToken = () => (session ??= claim(LAUNCH).then((r) => r.json<{ token: string }>().token));
+  const call = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown, headers: Record<string, string> = {}) =>
+    app.inject({
+      method,
+      url,
+      headers: { host: HOST, authorization: `Bearer ${await sessionToken()}`, ...headers },
+      ...(payload !== undefined ? { payload: payload as object } : {}),
+    });
+  return { app, runs, call, claim, o, login, openFolder };
 }
 
 const profile = (over: Record<string, unknown> = {}) => ({ objects: ['Account', 'Contact'], preset: 'none', writer: 'sqlite', outDir: path.join(dir, 'out'), ...over });
@@ -61,6 +74,34 @@ describe('local server security', () => {
     expect((await app.inject({ url: '/api/session', headers: { host: HOST } })).statusCode).toBe(401);
     expect((await app.inject({ url: '/api/session', headers: { host: HOST, authorization: 'Bearer wrong' } })).statusCode).toBe(401);
     expect((await app.inject({ url: '/api/session', headers: { host: HOST, authorization: `Bearer ${TOKEN}x` } })).statusCode).toBe(401);
+  });
+
+  it('exchanges launch tokens for session tokens; the opener link works once', async () => {
+    const { app, claim, call } = setup();
+    const get = (token: string) => app.inject({ url: '/api/session', headers: { host: HOST, authorization: `Bearer ${token}` } });
+    // A launch token can only be exchanged, never used directly.
+    expect((await get(LAUNCH)).statusCode).toBe(401);
+    expect((await get(OPENER)).statusCode).toBe(401);
+    expect((await call('GET', '/api/session')).statusCode).toBe(200);
+
+    const first = await claim(OPENER);
+    expect(first.statusCode).toBe(200);
+    const opened = first.json<{ token: string }>().token;
+    expect(opened).not.toBe(OPENER);
+    expect((await get(opened)).statusCode).toBe(200);
+    expect((await claim(OPENER)).statusCode).toBe(401);
+
+    // The printed link can be reused, and each claim gets its own session token.
+    const a = (await claim(LAUNCH)).json<{ token: string }>().token;
+    const b = (await claim(LAUNCH)).json<{ token: string }>().token;
+    expect(a).not.toBe(b);
+    expect((await get(a)).statusCode).toBe(200);
+    expect((await get(b)).statusCode).toBe(200);
+
+    // A session token is not a launch token, and nothing else is either.
+    expect((await claim(a)).statusCode).toBe(401);
+    expect((await claim('nope')).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/session/claim', headers: { host: HOST } })).statusCode).toBe(401);
   });
 
   it('requires the token however the /api path is spelled (percent-encoding)', async () => {

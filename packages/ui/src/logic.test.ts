@@ -3,6 +3,7 @@ import { createApi, parseBlock } from './api.js';
 import { passwordProblem } from './components/DestinationStep.js';
 import { EMPTY_PROGRESS, reduceEvent, summarise } from './progress.js';
 import { presetNames, profileSelection, selectionFromProfile } from './selection.js';
+import { bootSession, SESSION_KEY } from './session.js';
 import type { OrgObject, StreamEvent } from './types.js';
 import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, parseTypes, toProfile } from './wizard.js';
 
@@ -150,5 +151,65 @@ describe('api client', () => {
     await api.events(0, (seq) => events.push(seq));
     expect(events).toEqual([1, 2]);
     expect(seen.every((s) => s.auth === 'Bearer SECRET' && !s.url.includes('SECRET'))).toBe(true);
+  });
+});
+
+describe('session boot', () => {
+  const memory = () => {
+    const m = new Map<string, string>();
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), m };
+  };
+  /** A fake server: LAUNCH can be claimed once, for SESSION. */
+  const server = () => {
+    const seen: Array<{ url: string; auth: string }> = [];
+    let used = false;
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string>).Authorization ?? '';
+      seen.push({ url, auth });
+      if (url === '/api/session/claim' && auth === 'Bearer LAUNCH' && !used) {
+        used = true;
+        return new Response(JSON.stringify({ token: 'SESSION' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'used' }), { status: 401 });
+    }) as unknown as typeof fetch;
+    return { fetchImpl, seen };
+  };
+
+  it('exchanges the launch token for a session token, keeps it for reloads and clears the address bar', async () => {
+    const storage = memory();
+    const { fetchImpl, seen } = server();
+    let cleared = false;
+    const boot = await bootSession({ hash: '#t=LAUNCH&org=dev', storage, fetchImpl, clearHash: () => (cleared = true) });
+    expect(boot).toEqual({ token: 'SESSION', org: 'dev' });
+    expect(cleared).toBe(true);
+    expect(storage.m.get(SESSION_KEY)).toBe('SESSION');
+    expect(seen).toEqual([{ url: '/api/session/claim', auth: 'Bearer LAUNCH' }]);
+
+    // Reload: no fragment, the stored session token is used without a new claim.
+    expect(await bootSession({ hash: '', storage, fetchImpl, clearHash: () => {} })).toEqual({ token: 'SESSION', org: null });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('explains a used link, unless this tab already has a session', async () => {
+    const { fetchImpl } = server();
+    await bootSession({ hash: '#t=LAUNCH', storage: memory(), fetchImpl, clearHash: () => {} });
+    expect(await bootSession({ hash: '#t=LAUNCH', storage: memory(), fetchImpl, clearHash: () => {} })).toEqual({
+      token: null,
+      org: null,
+      problem: 'link-used',
+    });
+    const tab = memory();
+    tab.setItem(SESSION_KEY, 'EARLIER');
+    expect((await bootSession({ hash: '#t=LAUNCH', storage: tab, fetchImpl, clearHash: () => {} })).token).toBe('EARLIER');
+    expect((await bootSession({ hash: '', storage: memory(), fetchImpl, clearHash: () => {} })).problem).toBe('no-link');
+  });
+
+  it('works without storage and survives a network failure', async () => {
+    const { fetchImpl } = server();
+    expect((await bootSession({ hash: '#t=LAUNCH', storage: null, fetchImpl, clearHash: () => {} })).token).toBe('SESSION');
+    const offline = (async () => {
+      throw new TypeError('network');
+    }) as unknown as typeof fetch;
+    expect((await bootSession({ hash: '#t=X', storage: null, fetchImpl: offline, clearHash: () => {} })).problem).toBe('link-used');
   });
 });

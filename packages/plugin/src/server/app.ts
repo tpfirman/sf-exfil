@@ -36,12 +36,14 @@ import {
   writeProfile,
 } from './local-fs.js';
 import { RunConflictError, RunManager, type RunManagerDeps, RunStateError } from './run-manager.js';
-import { decodedPath, registerSecurity, requireToken, sameToken } from './security.js';
+import { bearer, decodedPath, registerSecurity, requireToken, type TokenCheck } from './security.js';
+import type { SessionTokens } from './sessions.js';
 
 export type Connected = { conn: SafeConnection; info: OrgInfo };
 
 export type ServerDeps = {
-  token: string;
+  /** Launch tokens (in links) and the session tokens they are exchanged for. */
+  tokens: SessionTokens;
   /** The listening port (Host/Origin checks). */
   port: () => number;
   toolVersion: string;
@@ -71,7 +73,10 @@ function requireString(v: unknown, what: string): string {
 
 export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunManager } {
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
-  const isValid = (t: string) => sameToken(t, deps.token);
+  // Session tokens may use the whole API; a launch token may only be exchanged for one. The claim
+  // route is identified by the route the router matched, not by the URL string.
+  const CLAIM = '/api/session/claim';
+  const isValid: TokenCheck = (t, req) => deps.tokens.isSession(t) || (req.routeOptions.url === CLAIM && deps.tokens.isLaunch(t));
   registerSecurity(app, { isValid, port: deps.port });
 
   const runs = new RunManager({
@@ -131,6 +136,12 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
       api.addHook('onRequest', requireToken(isValid));
 
     // ── Session & orgs ──────────────────────────────────────────────────────────
+    api.post('/session/claim', async (req, reply) => {
+      const session = deps.tokens.claim(bearer(req));
+      if (!session) return reply.code(401).send({ error: 'This link has already been used. Use the link printed by `sf exfil ui`.' });
+      return { token: session };
+    });
+
     api.get('/session', async () => ({ version: deps.toolVersion, sfCli: deps.sfCli, platform: process.platform }));
 
     api.get('/orgs', async () => ({ orgs: await deps.listOrgs() }));

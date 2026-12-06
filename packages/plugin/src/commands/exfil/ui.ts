@@ -6,6 +6,7 @@ import { connectToOrg, listOrgs, stateDir } from '@sf-exfil/engine';
 import { createApp } from '../../server/app.js';
 import { openWithDesktop, sfLoginWeb } from '../../server/os.js';
 import { newToken } from '../../server/security.js';
+import { SessionTokens } from '../../server/sessions.js';
 import { pluginVersion } from '../../shared/version.js';
 
 export type UiResult = { url: string };
@@ -13,7 +14,7 @@ export type UiResult = { url: string };
 export default class Ui extends SfCommand<UiResult> {
   public static override readonly summary = 'Open the sf-exfil web UI in your browser.';
   public static override readonly description =
-    'Starts a local server on 127.0.0.1 that only this computer can reach, protected by a one-time session token in the link. Pick an org, choose data and options, and run read-only exports with live progress. Press Ctrl+C to stop.';
+    'Starts a local server on 127.0.0.1 that only this computer can reach, protected by a private link that is exchanged for a session token when the page opens. Pick an org, choose data and options, and run read-only exports with live progress. Press Ctrl+C to stop.';
   public static override readonly examples = ['<%= config.bin %> <%= command.id %>', '<%= config.bin %> <%= command.id %> --target-org myOrg'];
 
   public static override readonly flags = {
@@ -24,11 +25,14 @@ export default class Ui extends SfCommand<UiResult> {
 
   public async run(): Promise<UiResult> {
     const { flags } = await this.parse(Ui);
-    const token = newToken();
+    // Two launch tokens: the opener's link ends up in process command lines (visible to other local
+    // users), so it works once; the printed link stays in this terminal and can be reused.
+    const openerToken = flags.open ? newToken() : undefined;
+    const printedToken = newToken();
     let port = flags.port ?? 0;
     const uiDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'ui');
     const { app, runs } = createApp({
-      token,
+      tokens: new SessionTokens({ printed: printedToken, ...(openerToken ? { opener: openerToken } : {}) }),
       port: () => port,
       toolVersion: pluginVersion(),
       sfCli: `${this.config.name}@${this.config.version}`,
@@ -44,12 +48,15 @@ export default class Ui extends SfCommand<UiResult> {
     const addr = app.server.address();
     if (addr && typeof addr === 'object') port = addr.port;
 
-    const fragment = new URLSearchParams({ t: token, ...(flags['target-org'] ? { org: flags['target-org'] } : {}) });
-    const url = `http://127.0.0.1:${port}/#${fragment.toString()}`;
-    this.log(`sf-exfil UI running at ${url}`);
-    this.log('Only this computer can reach it. Keep the link private: it contains your session token.');
+    const link = (t: string) => {
+      const fragment = new URLSearchParams({ t, ...(flags['target-org'] ? { org: flags['target-org'] } : {}) });
+      return `http://127.0.0.1:${port}/#${fragment.toString()}`;
+    };
+    this.log(`sf-exfil UI running at ${link(printedToken)}`);
+    this.log('Only this computer can reach it. Keep the link private: it opens a session.');
+    if (flags.open) this.log('If you close the browser tab, open the link above to come back.');
     this.log('Press Ctrl+C to stop.');
-    if (flags.open) await openWithDesktop(url).catch(() => this.warn('Could not open a browser; open the link above.'));
+    if (openerToken) await openWithDesktop(link(openerToken)).catch(() => this.warn('Could not open a browser; open the link above.'));
 
     await new Promise<void>((resolve) => {
       let stopping = false;

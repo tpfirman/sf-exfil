@@ -13,16 +13,18 @@ export function sameToken(given: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+export type TokenCheck = (token: string, req: FastifyRequest) => boolean;
+
 export type SecurityOptions = {
-  /** True if this bearer token may use the API. */
-  isValid: (token: string) => boolean;
+  /** True if this bearer token may make this request. */
+  isValid: TokenCheck;
   /** The port the server listens on (Host and Origin must name it). */
   port: () => number;
 };
 
 const UNAUTHORISED = 'Missing or invalid session token. Open the link printed by `sf exfil ui`.';
 
-function bearer(req: FastifyRequest): string {
+export function bearer(req: FastifyRequest): string {
   const auth = req.headers.authorization ?? '';
   return auth.startsWith('Bearer ') ? auth.slice(7) : '';
 }
@@ -52,10 +54,10 @@ export function isPublic(method: string, url: string): boolean {
  * Token check for the `/api` plugin. Registered inside that plugin, so it runs for every route the
  * router matched there, however the URL was spelled.
  */
-export function requireToken(isValid: (token: string) => boolean): onRequestHookHandler {
+export function requireToken(isValid: TokenCheck): onRequestHookHandler {
   return async (req: FastifyRequest, reply: FastifyReply) => {
     const given = bearer(req);
-    if (!given || !isValid(given)) return reply.code(401).send({ error: UNAUTHORISED });
+    if (!given || !isValid(given, req)) return reply.code(401).send({ error: UNAUTHORISED });
     return undefined;
   };
 }
@@ -83,7 +85,7 @@ export function registerSecurity(app: FastifyInstance, opts: SecurityOptions): v
     if (decodedPath(req.url) === null) return reply.code(400).send({ error: 'Bad request path.' });
     if (!isPublic(req.method, req.url)) {
       const given = bearer(req);
-      if (!given || !opts.isValid(given)) return reply.code(401).send({ error: UNAUTHORISED });
+      if (!given || !opts.isValid(given, req)) return reply.code(401).send({ error: UNAUTHORISED });
     }
     return undefined;
   });
