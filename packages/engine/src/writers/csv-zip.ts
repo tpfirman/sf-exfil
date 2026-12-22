@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { once } from 'node:events';
 import { stringify } from 'csv-stringify/sync';
@@ -11,6 +11,7 @@ import {
   type MetaTable,
   type ObjectSchema,
   type ObjectSink,
+  type ObjectStatusInput,
   type Writer,
   type WriterContext,
   type WriterFactory,
@@ -85,6 +86,17 @@ class CsvSink implements ObjectSink {
   public async abort(): Promise<void> {
     await rm(this.partsDir, { recursive: true, force: true });
   }
+
+  public async release(): Promise<void> {}
+}
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export class CsvZipWriter implements Writer {
@@ -123,6 +135,32 @@ export class CsvZipWriter implements Writer {
     await writeFile(path.join(this.#tablesDir, `${name}.csv`), csv([columns, ...rows]), { mode: 0o600 });
   }
 
+  public async hasTable(object: string): Promise<boolean> {
+    return exists(path.join(this.#tablesDir, `${object}.csv`));
+  }
+
+  public async hasStage(object: string): Promise<boolean> {
+    return exists(path.join(this.#partsRoot, object));
+  }
+
+  /** Each zip is a snapshot, so `_objects` only describes this run, and nothing is pruned. */
+  public async writeObjectStatus(input: ObjectStatusInput): Promise<string[]> {
+    await this.writeMetaTable(
+      '_objects',
+      ['object', 'status_last_run', 'last_run_id', 'last_success_run_id', 'last_success_at', 'rows', 'error'],
+      input.entries.map((e) => [
+        e.object,
+        e.status,
+        input.runId,
+        e.status === 'done' ? input.runId : null,
+        e.status === 'done' ? input.finishedAt : null,
+        e.rows === null ? null : String(e.rows),
+        e.error,
+      ]),
+    );
+    return [];
+  }
+
   public async close(input: FinalizeInput): Promise<string[]> {
     const entries: ZipEntry[] = [];
     for (const f of (await readdir(this.#tablesDir)).sort()) {
@@ -131,9 +169,18 @@ export class CsvZipWriter implements Writer {
     entries.push({ name: 'manifest.json', content: JSON.stringify(input.manifest, null, 2) });
     if (input.filesDir) entries.push({ name: 'files', dir: input.filesDir });
     await writeZip(this.outputPath, entries, this.ctx.password);
-    // The zip is the deliverable; remove plaintext intermediates.
-    await rm(this.#tablesDir, { recursive: true, force: true });
-    await rm(this.#partsRoot, { recursive: true, force: true });
+    // The zip is the deliverable; remove plaintext intermediates. An unencrypted partial run keeps
+    // them (as private as the zip itself) so a retry only re-exports what failed. An encrypted one
+    // never leaves plaintext behind: its retry exports everything again.
+    if (input.resumable && !this.ctx.password) {
+      const keep = new Set(input.keepStages ?? []);
+      for (const d of await readdir(this.#partsRoot).catch(() => [] as string[])) {
+        if (!keep.has(d)) await rm(path.join(this.#partsRoot, d), { recursive: true, force: true });
+      }
+    } else {
+      await rm(this.#tablesDir, { recursive: true, force: true });
+      await rm(this.#partsRoot, { recursive: true, force: true });
+    }
     return [this.outputPath];
   }
 

@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +9,8 @@ import { NO_WAIT } from '../test/fake-transport.js';
 import { readDuckTable, readSqliteTable, readZip } from '../test/read-output.js';
 import type { RunConfig } from './config.js';
 import { planExport, type RunEvent, runExport } from './run.js';
+import { checkResume, inspectResume } from './resume.js';
+import Database from 'better-sqlite3-multiple-ciphers';
 
 const ORG: OrgInfo = {
   orgId: '00D000000000000AAA',
@@ -119,7 +121,7 @@ describe('runExport', () => {
   it('exports to csv-zip and DuckDB', async () => {
     const r1 = await runExport(cfg({ writer: 'csv-zip' }), deps(org()));
     const zip = await readZip(path.join(dir, 'out', 'export.zip'));
-    expect([...zip.keys()].sort()).toEqual(['Account.csv', 'Contact.csv', 'Invoice__c.csv', '_fields.csv', '_relationships.csv', 'manifest.json']);
+    expect([...zip.keys()].sort()).toEqual(['Account.csv', 'Contact.csv', 'Invoice__c.csv', '_fields.csv', '_objects.csv', '_relationships.csv', 'manifest.json']);
     expect(zip.get('Contact.csv')?.toString().split('\n')[0]).toBe('Id,LastName,Active__c');
     expect(r1.status).toBe('complete');
     expect(r1.manifest.csvFormulasEscaped).toBe(true);
@@ -159,6 +161,35 @@ describe('runExport', () => {
     // Account finished before the interruption and must not have been re-queried after resume.
     const accountQueriesAfter = o.transport.requests.slice(-60).filter((q) => q.path.includes('FROM+Account+ORDER'));
     expect(accountQueriesAfter.length).toBeLessThanOrEqual(3);
+  });
+
+  it('keeps every page of an object that failed midway when the run is later resumed', async () => {
+    const o = org();
+    // Account reads 5 records in REST pages of 2. Its second page fails once with a
+    // non-retryable error, after the first page has been written and journalled.
+    let failNext = true;
+    const orig = o.transport.request.bind(o.transport);
+    o.transport.request = async (req) => {
+      const q = decodeURIComponent(req.path.replace(/\+/g, ' '));
+      if (failNext && q.includes('FROM Account WHERE Id >')) {
+        failNext = false;
+        return new Response(JSON.stringify([{ errorCode: 'MALFORMED_QUERY', message: 'page went wrong' }]), { status: 400 });
+      }
+      return orig(req);
+    };
+    // Then the run pauses (Ctrl+C) while Contact is exporting.
+    const ac = new AbortController();
+    const first = await runExport(
+      cfg({ concurrency: { objects: 1 } }),
+      deps(o, { signal: ac.signal, onEvent: (e) => e.type === 'progress' && e.object === 'Contact' && ac.abort() }),
+    );
+    expect(first.status).toBe('paused');
+
+    const second = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
+    expect(second.status).toBe('complete');
+    const rows = readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'Account').rows;
+    expect(rows.map((x) => x['Id']).sort()).toEqual(makeRecords('001', 5).map((x) => x['Id']));
+    expect(second.manifest.objects.find((x) => x.name === 'Account')).toMatchObject({ status: 'done', exported: 5, expected: 5 });
   });
 
   it('restarts an object whose Bulk job expired between runs', async () => {
@@ -365,5 +396,197 @@ describe('runExport', () => {
     await runExport(cfg({ writer: 'csv-zip' }), deps(o));
     const methods = new Set(o.transport.requests.map((q) => `${q.method} ${q.path.replace(/\?.*$/, '').replace(/\/v62\.0\/.*?(jobs\/query|composite\/batch|query|sobjects|limits).*/, '/$1')}`));
     for (const m of methods) expect(m).toMatch(/^(GET|POST \/services\/data\/jobs\/query|POST \/services\/data\/composite\/batch|DELETE \/services\/data\/jobs\/query)/);
+  });
+});
+
+/** Make the first N matching REST queries fail with a non-retryable error. */
+function failQueries(o: FakeOrg, match: string, times = 1) {
+  let left = times;
+  const orig = o.transport.request.bind(o.transport);
+  o.transport.request = async (req) => {
+    const q = decodeURIComponent(req.path.replace(/\+/g, ' '));
+    if (left > 0 && q.includes(match)) {
+      left--;
+      return new Response(JSON.stringify([{ errorCode: 'MALFORMED_QUERY', message: 'page went wrong' }]), { status: 400 });
+    }
+    return orig(req);
+  };
+  return { set: (n: number) => (left = n) };
+}
+
+const DAY = 24 * 3600_000;
+const workDir = () => path.join(dir, 'out', '.sf-exfil');
+
+describe('resume and re-run', () => {
+  it('retries a failed object once in the same run, continuing after its last good page', async () => {
+    const o = org();
+    failQueries(o, 'FROM Account WHERE Id >');
+    const r = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
+    expect(r.status).toBe('complete');
+    expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'Account').rows).toHaveLength(5);
+    // Page 1 (no "Id >") was read once only: the retry continued after it.
+    const firstPage = o.transport.requests.filter((q) => {
+      const d = decodeURIComponent(q.path.replace(/\+/g, ' '));
+      return d.includes('FROM Account ORDER BY Id');
+    });
+    expect(firstPage).toHaveLength(1);
+  });
+
+  it('keeps a partial run resumable: a re-run retries only what failed', async () => {
+    const o = org();
+    const fail = failQueries(o, 'FROM Invoice__c', 100);
+    const first = await runExport(cfg(), deps(o));
+    expect(first.status).toBe('partial');
+    expect(first.manifest.run.retryUntil).toBeDefined();
+    expect(first.manifest.objects.find((x) => x.name === 'Invoice__c')).toMatchObject({ status: 'failed' });
+    expect(inspectResume(path.join(dir, 'out'))).toMatchObject({ status: 'partial', objects: { done: 2, failed: 1 } });
+
+    fail.set(0);
+    const mark = o.transport.requests.length;
+    const second = await runExport(cfg(), deps(o));
+    expect(second.status).toBe('complete');
+    expect(second.manifest.run.resumed).toBe(true);
+    const later = o.transport.requests.slice(mark).map((q) => decodeURIComponent(q.path.replace(/\+/g, ' ')));
+    expect(later.some((q) => q.includes('FROM Invoice__c ORDER BY Id'))).toBe(true);
+    expect(later.some((q) => /FROM (Account|Contact) /.test(q) && !q.includes('COUNT()'))).toBe(false);
+    expect(o.jobCreates()).toBe(1);
+    for (const t of ['Account', 'Contact', 'Invoice__c']) expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), t).rows.length).toBeGreaterThan(0);
+    await expect(stat(workDir())).rejects.toThrow();
+  });
+
+  it('pulls everything again when a partial run is re-run more than 7 days after it started', async () => {
+    const o = org();
+    const fail = failQueries(o, 'FROM Invoice__c', 100);
+    expect((await runExport(cfg(), deps(o))).status).toBe('partial');
+    fail.set(0);
+    const later = new Date(Date.now() + 8 * DAY);
+    const r = await runExport(cfg(), deps(o, { now: () => later }));
+    expect(r.status).toBe('complete');
+    expect(r.manifest.run.resumed).toBe(false);
+    expect(r.manifest.run.resumeNote).toMatch(/more than 7 days ago/);
+    expect(o.jobCreates()).toBe(2);
+  });
+
+  it('does not keep the journal when a partial run has nothing to retry', async () => {
+    const r = await runExport(cfg({ objects: ['Ghost__c'] }), deps(org()));
+    expect(r.status).toBe('partial');
+    expect(r.manifest.run.retryUntil).toBeUndefined();
+    await expect(stat(workDir())).rejects.toThrow();
+  });
+
+  it('resumes with the object list it started with, even when the org has new objects', async () => {
+    const o = org();
+    const ac = new AbortController();
+    await runExport(cfg({ concurrency: { objects: 1 } }), deps(o, { signal: ac.signal, onEvent: (e) => e.type === 'progress' && e.object === 'Contact' && ac.abort() }));
+    o.add({ describe: { name: 'Newbie__c', label: 'New', custom: true, queryable: true, fields: fields(['Id', 'id']) }, records: makeRecords('a09', 2) });
+    const r = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
+    expect(r.manifest.run.resumed).toBe(true);
+    expect(r.status).toBe('complete');
+    expect(r.manifest.objects.map((x) => x.name)).not.toContain('Newbie__c');
+    expect(r.manifest.warnings.join(' ')).toMatch(/1 object\(s\) selected by these settings were not part of the export being resumed \(Newbie__c\)/);
+  });
+
+  it('says why it starts over when the settings changed', async () => {
+    const o = org();
+    const ac = new AbortController();
+    await runExport(cfg({ concurrency: { objects: 1 } }), deps(o, { signal: ac.signal, onEvent: (e) => e.type === 'progress' && ac.abort() }));
+    expect(checkResume(cfg({ columnMode: 'text' }), ORG.orgId)).toMatchObject({ found: true, resumable: false, reason: expect.stringContaining('(columnMode)') });
+    expect(checkResume(cfg({ concurrency: { objects: 3 } }), ORG.orgId)).toMatchObject({ found: true, resumable: true });
+    expect(checkResume(cfg(), '00D000000000000BBB')).toMatchObject({ resumable: false, reason: expect.stringMatching(/different org/) });
+    const events: RunEvent[] = [];
+    const r = await runExport(cfg({ columnMode: 'text' }), deps(o, { onEvent: (e) => events.push(e) }));
+    expect(r.manifest.run.resumed).toBe(false);
+    expect(r.manifest.run.resumeNote).toMatch(/settings changed \(columnMode\)/);
+    expect(r.manifest.warnings.join(' ')).toMatch(/Not resuming the earlier export/);
+    expect(events.find((e) => e.type === 'plan')).toMatchObject({ resumed: false, resumeNote: expect.stringContaining('columnMode') });
+  });
+
+  it('cold-resumes from the settings stored in the journal', async () => {
+    const o = org();
+    const ac = new AbortController();
+    const original = cfg({ concurrency: { objects: 1 }, exclude: ['Invoice__c'] });
+    await runExport(original, deps(o, { signal: ac.signal, onEvent: (e) => e.type === 'progress' && e.object === 'Contact' && ac.abort() }));
+    const found = inspectResume(path.join(dir, 'out'));
+    expect(found).toMatchObject({ status: 'paused', config: original, objects: { total: 2 } });
+    const r = await runExport(found?.config as RunConfig, deps(o));
+    expect(r.status).toBe('complete');
+    expect(r.manifest.run.resumed).toBe(true);
+    expect(JSON.stringify(found)).not.toMatch(/password|token/i);
+  });
+
+  it('refuses to share an output folder with another running export, and takes over a stale lock', async () => {
+    const o = org();
+    await mkdir(workDir(), { recursive: true });
+    // A live process (this one) holds it.
+    await writeFile(path.join(workDir(), 'lock'), JSON.stringify({ pid: process.pid, host: (await import('node:os')).hostname(), startedAt: 'x' }));
+    await expect(runExport(cfg(), deps(o))).rejects.toThrow(/Another export is using this output folder/);
+    // A process that no longer runs: taken over.
+    await writeFile(path.join(workDir(), 'lock'), JSON.stringify({ pid: 2 ** 22 + 12345, host: (await import('node:os')).hostname(), startedAt: 'x' }));
+    expect((await runExport(cfg(), deps(o))).status).toBe('complete');
+  });
+
+  it('restarts an object whose staged pages disappeared instead of skipping them', async () => {
+    const o = org();
+    const ac = new AbortController();
+    await runExport(cfg({ concurrency: { objects: 1 } }), deps(o, { signal: ac.signal, onEvent: (e) => e.type === 'progress' && e.object === 'Contact' && e.rows >= 3 && ac.abort() }));
+    const db = new Database(path.join(dir, 'out', 'export.sqlite'));
+    db.exec('DROP TABLE "_stage_Contact"');
+    db.close();
+    const r = await runExport(cfg({ concurrency: { objects: 1 } }), deps(o));
+    expect(r.status).toBe('complete');
+    expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'Contact').rows).toHaveLength(7);
+  });
+
+  it('re-exports finished objects of an encrypted CSV export, which keeps no plaintext between runs', async () => {
+    const o = org();
+    const fail = failQueries(o, 'FROM Invoice__c', 100);
+    const pw = { password: 'correct horse battery' };
+    expect((await runExport(cfg({ writer: 'csv-zip', encrypt: true }), deps(o, pw))).status).toBe('partial');
+    expect(await readdir(workDir())).not.toContain('csv');
+    fail.set(0);
+    const r = await runExport(cfg({ writer: 'csv-zip', encrypt: true }), deps(o, pw));
+    expect(r.status).toBe('complete');
+    expect(r.manifest.warnings.join(' ')).toMatch(/2 object\(s\) finished earlier .* exported again/);
+    expect(r.manifest.objects.every((x) => x.status === 'done' && x.exported > 0)).toBe(true);
+  });
+
+  it('records each object in _objects and keeps a failed object\'s previous table', async () => {
+    const o = org();
+    const out = path.join(dir, 'out', 'export.sqlite');
+    const first = await runExport(cfg(), deps(o));
+    const fail = failQueries(o, 'FROM Invoice__c', 100);
+    const second = await runExport(cfg(), deps(o));
+    expect(second.status).toBe('partial');
+    const rows = Object.fromEntries(readSqliteTable(out, '_objects').rows.map((r) => [r['object'], r]));
+    expect(rows['Account']).toMatchObject({ status_last_run: 'done', last_success_run_id: second.manifest.run.runId, rows: 5 });
+    expect(rows['Invoice__c']).toMatchObject({ status_last_run: 'failed', last_success_run_id: first.manifest.run.runId, rows: 3 });
+    expect(String(rows['Invoice__c']?.['error'])).toMatch(/page went wrong/);
+    expect(readSqliteTable(out, 'Invoice__c').rows).toHaveLength(3);
+    // Staging of the failed object is kept for the retry; nothing else is left behind.
+    const db = new Database(out, { readonly: true });
+    const stages = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%stage%'`).all() as Array<{ name: string }>).map((x) => x.name);
+    db.close();
+    expect(stages).toEqual(['_stage_Invoice__c']);
+    fail.set(0);
+  });
+
+  it('keeps tables of objects no longer selected, or prunes them when asked', async () => {
+    for (const writer of ['sqlite', 'duckdb'] as const) {
+      const o = org();
+      const outDir = path.join(dir, writer);
+      const file = path.join(outDir, `export.${writer === 'sqlite' ? 'sqlite' : 'duckdb'}`);
+      const read = async (t: string) => (writer === 'sqlite' ? readSqliteTable(file, t) : readDuckTable(file, t));
+      await runExport(cfg({ writer, outDir }), deps(o));
+      const kept = await runExport(cfg({ writer, outDir, exclude: ['Invoice__c'] }), deps(o));
+      expect(kept.manifest.pruned).toBeUndefined();
+      expect((await read('Invoice__c')).rows).toHaveLength(3);
+      const status = (await read('_objects')).rows.find((r) => r['object'] === 'Invoice__c');
+      expect(status).toMatchObject({ status_last_run: 'not_selected' });
+
+      const pruned = await runExport(cfg({ writer, outDir, exclude: ['Invoice__c'], prune: true }), deps(o));
+      expect(pruned.manifest.pruned).toEqual(['Invoice__c']);
+      await expect(read('Invoice__c')).rejects.toThrow();
+      expect((await read('_objects')).rows.map((r) => r['object']).sort()).toEqual(['Account', 'Contact']);
+    }
   });
 });

@@ -49,6 +49,10 @@ export const PROFILE_SCHEMA = {
     },
     bulkThreshold: { type: 'integer', minimum: 0 },
     safetyFloorPct: { type: 'number', minimum: 0, maximum: 100 },
+    prune: {
+      type: 'boolean',
+      description: 'Drop tables (and downloaded files) left from earlier runs for objects no longer selected. Database outputs only.',
+    },
     files: {
       type: 'object',
       additionalProperties: false,

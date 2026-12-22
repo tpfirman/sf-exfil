@@ -70,7 +70,7 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
 - Deferred: the CSV fast path (piping Bulk CSV straight into the zip writer). Today everything is parsed and re-stringified.
 
 ## Writers
-- Interface: `open`, then `beginObject(schema, {afterPage, rowsSoFar})` returning a sink with `writePage(batch)`, which returns a page sequence number. Write that number to the journal. Then `commit()` (an atomic swap that replaces the previous table) or `abort()`, then `writeMetaTable`, then `close({manifest, run, filesDir})`. `dispose()` closes without finalising and leaves the state resumable.
+- Interface: `open`, then `beginObject(schema, {afterPage, rowsSoFar})` returning a sink with `writePage(batch)`, which returns a page sequence number. Write that number to the journal. Then `commit()` (an atomic swap that replaces the previous table), `abort()` (drop the staging) or `release()` (keep it for a later `afterPage` begin), then `writeMetaTable`, `writeObjectStatus`, then `close({manifest, run, filesDir, resumable, keepStages})`. `close` drops leftover `_stage_*`/`_new_*` except `keepStages` of a resumable run. `hasTable`/`hasStage` tell the runner what the output still holds. `dispose()` closes without finalising and leaves the state resumable.
 - Resume model: pages are durable once `writePage` returns. On resume, `afterPage` drops staged pages after the last journalled page.
   - CSV uses page files under `.sf-exfil/csv-parts`.
   - SQLite and DuckDB use a `_stage_<Object>` table with a `_page` column.
@@ -93,9 +93,15 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
 
 ## Runner (engine/src/runner/run.ts)
 - `runExport(cfg, deps)` runs these phases: preflight (permissions, `/limits`), discovery (classify and approximate counts), selection (preset, plus `objects`, minus `exclude`), describes (cached in `~/.sf-exfil/cache`), planning and budget, journal and writer, an object pool (N=4), files, then finalise.
-- Journal `<outDir>/.sf-exfil/run.db`: a re-run resumes when the config hash (excluding concurrency) and org match and the last run was `running` or `paused`. A completed run deletes `.sf-exfil/`.
+- Journal `<outDir>/.sf-exfil/run.db` (`runner/journal.ts`, helpers in `runner/resume.ts`). Every run is a full pull; resume only finishes an unfinished run.
+  - `journal.assess()` decides, `journal.begin()` applies. A run resumes when the hash of `resumeKey(cfg)` (the config minus `concurrency` and `prune`) and the org match, and the last run was `running` or `paused`, or `partial` less than 7 days (`PARTIAL_RESUME_WINDOW_MS`) after it started. Otherwise it starts fresh and reports the reason (`resumeNote` in the plan event and manifest, plus a warning).
+  - The journal stores the full config and the resolved object list. `runExport` peeks at the journal read-only first, so a resumed run plans the stored list (`planExport(cfg, deps, { objects })`); objects new since are reported, gone ones are `notExported`.
+  - A complete run deletes `.sf-exfil/`. A partial run with failed objects or files keeps it (`retryUntil` in the manifest). One where only `notExported` made it partial doesn't.
+  - `.sf-exfil/lock` (`util/lock.ts`) stops two exports sharing a folder; a lock from a dead process on this host is taken over.
+  - `sf exfil run --resume <dir>` and the UI's `POST /api/runs/resume-folder` run with the journal's stored config (cold resume). `sf exfil status -d <dir>` and `/plan`'s `resume` read it via `inspectResume`/`checkResume`.
+- **Staging invariant: staged pages and the journal's checkpoint are only ever dropped together** (`sink.abort()` + `journal.resetObject()`). A failed object keeps both (`sink.release()`) so its retry, in the same run (one extra pass over failed objects) or a re-run, continues after the last good page. Only a failed/expired Bulk job or the Bulk→REST fallback restarts an object. Before continuing, the runner checks `writer.hasStage()` and restarts if the staging is gone; a `done` object is skipped only if `writer.hasTable()` (an encrypted CSV export keeps no plaintext between runs, so its done objects are re-exported). Losing this invariant once silently dropped pages on resume; `run.test.ts` "keeps every page of an object that failed midway" guards it.
 - Error policy:
-  - Per-object errors fail that object only, and the run becomes `partial`.
+  - Per-object errors fail that object only, and the run becomes `partial`. So do failed file downloads.
   - Auth, daily-limit, write-blocked and retry-exhausted network errors, the safety floor and cancel all set the run to `paused`. The writer is disposed (not closed), so the output stays resumable.
   - An expired Bulk job (404, or older than 6.5 days) restarts the object.
   - Bulk "not supported" falls back to REST.
@@ -105,7 +111,8 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
   - The files stage repeats the check after listing (`ctx.apiHeadroom`).
   - In `run.test.ts`, the fake org has a 10M allowance because its fake million-record counts with 3-record Bulk pages produce honestly huge estimates.
 - Never `break` out of a source loop on the final page. Let the generator finish so it deletes its Bulk job.
-- The manifest (`manifest/manifest.ts`) records expected (exact `COUNT()`), exported, delta, API and reason, SOQL, skipped fields, `notExported`, warnings, budget and `apiCallsUsed`. Unencrypted runs also write `<base>.manifest.json`.
+- The manifest (`manifest/manifest.ts`) records expected (exact `COUNT()`), exported, delta, API and reason, SOQL, skipped fields, `notExported`, warnings, budget and `apiCallsUsed`, plus `run.resumeNote`/`run.retryUntil` and `pruned`/`prunedFiles`. Unencrypted runs also write `<base>.manifest.json`.
+- `_objects` (`writer.writeObjectStatus`): each object's status in the last run, its last full success, rows and error. A failed object's old table is kept. With `cfg.prune`, DB writers drop tables listed in `_objects` that aren't in this run (never tables sf-exfil didn't create), and `files/prune.ts` deletes files not in this run's `_files`. CSV writes a per-run `_objects.csv` and never prunes.
 - Tests: `test/fake-org.ts` is an in-memory org (describes, counts, keyset SOQL, Bulk jobs, and the `Sforce-Limit-Info` header). `runner/run.test.ts` covers resume, expiry, safety floor, failure isolation and the fallback.
 
 ## Files pipeline (engine/src/files/pipeline.ts)
@@ -119,15 +126,16 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
   - Attachments go to `files/Attachment/<ParentId>/<Id>_<safe name>`
   - ContentNote (`SNOTE`) is saved as `.html`.
 - Downloads stream to `.part` and are renamed on success, with SHA-256 and MD5 computed. The MD5 is compared with `ContentVersion.Checksum`.
-- Per-file state lives in the journal, so a resume skips finished files. A 4xx error fails that file only; auth, limit and network errors pause the run.
+- Per-file state lives in the journal, so a resume skips finished files that are still on disk (an encrypted output moves them into its zip, so they're downloaded again). A 4xx error fails that file only; auth, limit and network errors pause the run.
 - Metadata tables: `_files` (with `local_path`, `sha256`, `checksum_ok`) and `_file_links` (ContentDocumentLink queried as `ContentDocumentId IN (…)` in batches of 200).
 - It warns if the user lacks "Query All Files". Stage warnings must go through the context `emit`, which routes them to the manifest.
 
 ## CLI (packages/plugin)
 - Commands:
-  - `exfil run`: a profile and/or flags (flags win). Ctrl+C pauses once, and a second press exits with 130. Exit codes: 0 complete, 2 partial, 3 paused.
+  - `exfil run`: a profile and/or flags (flags win). Ctrl+C pauses once, and a second press exits with 130. `SfCommand` installs its own SIGINT handler that exits at once, so `run` holds it back while the export runs. Exit codes: 0 complete, 2 partial, 3 paused.
   - `exfil objects list`
   - `exfil profile init`
+  - `exfil status -d <dir>`: what the folder's journal holds (no Salesforce calls).
   - `exfil diag`
 - Commands stay thin: profile parsing and validation (ajv) and `resolveProfile` defaults live in the engine, so the UI can reuse them.
   - Default output folder: `~/sf-exfil/{alias}`

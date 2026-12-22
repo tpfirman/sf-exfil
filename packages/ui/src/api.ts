@@ -51,6 +51,9 @@ export function createApi(token: string, fetchImpl: typeof fetch = (...a) => fet
     plan: (org: string, profile: Profile) => req<PlanSummary>('POST', '/plan', { org, profile }),
     startRun: (org: string, profile: Profile, password?: string, fresh?: boolean) =>
       req<{ run: RunSnapshot }>('POST', '/runs', { org, profile, ...(password ? { password } : {}), ...(fresh ? { fresh } : {}) }),
+    /** Continue the export in a folder with the settings it started with. */
+    resumeFolder: (org: string, outDir: string, password?: string) =>
+      req<{ run: RunSnapshot }>('POST', '/runs/resume-folder', { org, outDir, ...(password ? { password } : {}) }),
     currentRun: () => req<{ run: RunSnapshot | null }>('GET', '/runs/current'),
     pause: () => req<{ run: RunSnapshot }>('POST', '/runs/current/pause'),
     resume: () => req<{ run: RunSnapshot }>('POST', '/runs/current/resume'),

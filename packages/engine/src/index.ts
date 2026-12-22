@@ -35,8 +35,11 @@ export {
   type RunPhase,
   type FilesStage,
   type FilesStageContext,
+  type PlanSelection,
 } from './runner/run.js';
-export { Journal, hashConfig, type RunStatus } from './runner/journal.js';
+export { Journal, hashConfig, PARTIAL_RESUME_WINDOW_MS, type RunStatus, type ResumeCheck, type JournalSummary } from './runner/journal.js';
+export { checkResume, inspectResume, resumeKey, workDirOf, type ResumeSummary, type ResumeVerdict } from './runner/resume.js';
+export { FolderLockedError } from './util/lock.js';
 export * from './manifest/manifest.js';
 export { createFilesStage, contentVersionFilter, fetchLinks, type FileItem } from './files/pipeline.js';
 export { safeFileName } from './files/naming.js';

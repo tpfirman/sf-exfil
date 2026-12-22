@@ -41,7 +41,29 @@ export type PlanSummary = {
   budgetProblem: string | null;
   permissions: PermissionCheck | null;
   apiRequests: Limit | null;
+  resume: ResumeInfo;
 };
+
+/** An earlier export in the chosen output folder, as the Review screen shows it. */
+export type ResumeInfo =
+  | { found: false }
+  | {
+      found: true;
+      /** Starting with the current settings continues it. */
+      resumable: boolean;
+      /** Why the current settings would start over instead. */
+      reason?: string;
+      status: string;
+      startedAt: string;
+      objects: { total: number; done: number; failed: number; pending: number };
+      files: { done: number; failed: number };
+      sameOrg: boolean;
+      encrypted: boolean;
+      writer: string;
+      retryUntil?: string;
+      /** It can be continued with its own settings ("Resume this export"). */
+      resumableAsIs: boolean;
+    };
 
 export type RunState = 'running' | 'pausing' | 'paused' | 'complete' | 'partial' | 'failed';
 export type StreamEvent = RunEvent | { type: 'state'; state: RunState };

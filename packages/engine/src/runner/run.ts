@@ -12,18 +12,21 @@ import { isRetryable } from '../http/retry.js';
 import { type OrgLimits, readLimits, SafetyFloor } from '../limits/limits.js';
 import { stateDir } from '../diag/diag.js';
 import { passwordProblem } from '../util/password.js';
+import { acquireFolderLock } from '../util/lock.js';
 import { withPrivateUmask, writePrivateFile } from '../util/private-fs.js';
+import { pruneFiles } from '../files/prune.js';
 import { CSV_FORMULA_NOTE, LIVE_ORG_NOTE, type Manifest, type ObjectManifest } from '../manifest/manifest.js';
 import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, type PlanOptions, planObject } from '../planner/plan.js';
-import { BulkJobExpiredError, readBulk } from '../query/bulk2.js';
+import { BulkJobExpiredError, BulkJobFailedError, readBulk } from '../query/bulk2.js';
 import { readRestKeyset } from '../query/rest-keyset.js';
 import { buildSoql } from '../query/soql.js';
 import type { SourceItem } from '../query/source.js';
 import type { SafeConnection } from '../safe/safe-connection.js';
 import { getWriter } from '../writers/registry.js';
-import type { Writer } from '../writers/types.js';
+import type { ObjectStatusEntry, Writer } from '../writers/types.js';
 import { CONFIG_DEFAULTS, type RunConfig } from './config.js';
-import { Journal, type ObjectRow, type RunStatus } from './journal.js';
+import { Journal, PARTIAL_RESUME_WINDOW_MS, type ObjectRow, type RunStatus } from './journal.js';
+import { resumeKey, workDirOf } from './resume.js';
 import { runPool } from './pool.js';
 
 export type RunPhase = 'preflight' | 'discovery' | 'planning' | 'export' | 'files' | 'finalise';
@@ -31,7 +34,15 @@ export type RunPhase = 'preflight' | 'discovery' | 'planning' | 'export' | 'file
 export type RunEvent =
   | { type: 'phase'; phase: RunPhase }
   | { type: 'warning'; message: string }
-  | { type: 'plan'; objects: number; estimatedRecords: number; budget: BudgetEstimate; resumed: boolean }
+  | {
+      type: 'plan';
+      objects: number;
+      estimatedRecords: number;
+      budget: BudgetEstimate;
+      resumed: boolean;
+      /** Why an earlier export in the output folder was not continued. */
+      resumeNote?: string;
+    }
   | { type: 'object'; object: string; status: 'started' | 'done' | 'failed' | 'paused' | 'skipped'; api?: string; rows?: number; error?: string }
   | { type: 'progress'; object: string; rows: number; expected?: number | null }
   | { type: 'files'; done: number; total: number; failed: number }
@@ -120,12 +131,6 @@ function isBulkUnsupported(e: unknown): boolean {
   return e instanceof ApiError && e.status === 400 && /not supported|INVALIDENTITY|FeatureNotEnabled/i.test(`${e.errorCode} ${e.message}`);
 }
 
-/** The subset of the config that decides whether a re-run resumes. */
-function resumeKey(cfg: RunConfig, objects: string[]) {
-  const { concurrency: _c, ...rest } = cfg;
-  return { ...rest, objects };
-}
-
 async function exactCount(
   conn: SafeConnection,
   plan: Pick<ObjectPlan, 'object' | 'where' | 'includeDeleted'>,
@@ -165,13 +170,26 @@ export type ExportPlan = {
    */
   budgetProblem?: string;
   planOpts: PlanOptions;
+  /**
+   * Planning an export that resumes: objects the settings select now that the resumed run did not
+   * include. They are exported by the next run that starts from scratch.
+   */
+  newSinceStart?: string[];
+};
+
+export type PlanSelection = {
+  /**
+   * Plan exactly these objects instead of resolving the settings' selection (a resumed run keeps
+   * the list it started with). Objects that are gone are reported as not exported.
+   */
+  objects?: string[];
 };
 
 /**
  * Pre-flight, discovery, selection, describes and planning: everything before the journal and
  * writer. Read-only, costs a handful of API calls (more when describes aren't cached).
  */
-export async function planExport(cfg: RunConfig, deps: PlanDeps): Promise<ExportPlan> {
+export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelection = {}): Promise<ExportPlan> {
   const { conn, org, signal } = deps;
   const emit = deps.onEvent ?? (() => {});
   const warnings: string[] = [];
@@ -211,7 +229,19 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps): Promise<Export
       const o = lower.get(n.toLowerCase());
       if (o) wanted.delete(o.name);
     }
-    const selected = [...wanted].sort();
+    let selected = [...wanted].sort();
+    let newSinceStart: string[] | undefined;
+    if (sel.objects) {
+      const keep = new Set<string>();
+      for (const n of sel.objects) {
+        const o = byName.get(n);
+        if (!o) notExported.push({ name: n, reason: 'No longer in the org, or no longer visible to this user' });
+        else if (!isExportable(o)) notExported.push({ name: n, reason: o.note ?? `Not exportable (${o.category})` });
+        else keep.add(n);
+      }
+      newSinceStart = selected.filter((n) => !keep.has(n));
+      selected = [...keep].sort();
+    }
     if (selected.length === 0) throw new SfExfilError('No objects selected for export.');
 
     const cache = new DescribeCache(deps.cacheDir ?? path.join(stateDir(), 'cache'), org.orgId, org.apiVersion);
@@ -263,7 +293,17 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps): Promise<Export
     const budget = estimateBudget(plans, { describeObjects: missing.length, remainingApiCalls: limits.DailyApiRequests?.Remaining }, planOpts);
     floor.updateFromLimits(limits);
     const budgetProblem = checkBudget(estimateBudget(plans, { describeObjects: 0 }, planOpts), floor, limits);
-    return { plans, notExported, budget, ...(perms ? { perms } : {}), limits, warnings, ...(budgetProblem ? { budgetProblem } : {}), planOpts };
+    return {
+      plans,
+      notExported,
+      budget,
+      ...(perms ? { perms } : {}),
+      limits,
+      warnings,
+      ...(budgetProblem ? { budgetProblem } : {}),
+      planOpts,
+      ...(newSinceStart?.length ? { newSinceStart } : {}),
+    };
   } finally {
     unsubscribe();
   }
@@ -293,187 +333,286 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps): Promise<RunResul
   const pwProblem = cfg.encrypt && deps.password ? passwordProblem(deps.password) : null;
   if (pwProblem) throw new SfExfilError(pwProblem);
 
+  const outDir = path.resolve(cfg.outDir);
+  const workDir = workDirOf(outDir);
+  const filesDir = path.join(outDir, 'files');
+  const key = resumeKey(cfg);
+  const keyOf = (c: unknown) => resumeKey(c as RunConfig);
+  // A read-only look first: a resumed run plans the object list it started with.
+  const peek = (() => {
+    const j = Journal.openReadOnly(workDir);
+    if (!j) return undefined;
+    try {
+      return j.assess(key, org.orgId, startedAt, { ...(deps.forceFresh ? { forceFresh: true } : {}), keyOf });
+    } finally {
+      j.close();
+    }
+  })();
+
   try {
-    const planned = await planExport(cfg, { ...deps, onEvent: emit });
+    const planned = await planExport(cfg, { ...deps, onEvent: emit }, peek?.resumable ? { objects: peek.objects } : {});
     warnings.push(...planned.warnings);
     const { plans, notExported, budget, perms, limits, planOpts } = planned;
     floor.updateFromLimits(limits);
 
-    // ── Journal & writer ──────────────────────────────────────────────────────
-    const outDir = path.resolve(cfg.outDir);
-    const workDir = path.join(outDir, '.sf-exfil');
-    const filesDir = path.join(outDir, 'files');
-    const journal = Journal.open(workDir);
-    const { run, resumed } = journal.begin(resumeKey(cfg, plans.map((p) => p.object)), org.orgId, startedAt, deps.forceFresh);
-    emit({
-      type: 'plan',
-      objects: plans.length,
-      estimatedRecords: plans.reduce((s, p) => s + (p.estimatedRecords ?? 0), 0),
-      budget,
-      resumed,
-    });
-    if (budget.pctOfRemaining !== undefined && budget.pctOfRemaining > 50) {
-      warn(`This export is estimated to use about ${Math.round(budget.pctOfRemaining)}% of today's remaining API calls.`);
+    // ── Lock, journal & writer ────────────────────────────────────────────────
+    const releaseLock = await acquireFolderLock(workDir, now);
+    try {
+      return await exportWithJournal();
+    } finally {
+      await releaseLock();
     }
 
-    const writer = getWriter(cfg.writer).create({
-      outDir,
-      baseName: cfg.baseName,
-      workDir,
-      columnMode: cfg.columnMode ?? 'typed',
-      ...(cfg.encrypt ? { password: deps.password } : {}),
-    });
-    await writer.open();
-
-    let stopReason: string | undefined;
-    let fatal: unknown;
-    let finished = false;
-    try {
-      await writer.writeMetaTable(
-        '_relationships',
-        ['child_object', 'field', 'parent_object', 'relationship_name'],
-        plans.flatMap((p) =>
-          p.fields.flatMap((f) => (f.referenceTo ?? []).map((parent) => [p.object, f.name, parent, f.relationshipName ?? null])),
-        ),
-      );
-      await writer.writeMetaTable(
-        '_fields',
-        ['object', 'field', 'label', 'type', 'exported', 'skip_reason'],
-        plans.flatMap((p) => [
-          ...p.fields.map((f) => [p.object, f.name, f.label, f.type, 'true', null]),
-          ...p.skipped.map((s) => [p.object, s.name, null, null, 'false', s.reason]),
-        ]),
-      );
-
-      // ── Export objects ──────────────────────────────────────────────────────
-      if (floor.breached) {
-        stopReason = `Remaining daily API calls (${Math.round(floor.remainingPct ?? 0)}%) are below the safety floor (${floor.floorPct}%).`;
+    async function exportWithJournal(): Promise<RunResult> {
+      const journal = Journal.open(workDir);
+      const check = journal.assess(key, org.orgId, startedAt, { ...(deps.forceFresh ? { forceFresh: true } : {}), keyOf });
+      if (check.resumable !== (peek?.resumable ?? false)) {
+        journal.close();
+        throw new SfExfilError('Another export changed this output folder while this one was planning. Run it again.');
       }
-      // Gate on the work still to do (a resumed run has finished some objects already).
-      const pending = plans.filter((p) => journal.object(p.object)?.status !== 'done');
-      stopReason ??= checkBudget(estimateBudget(pending, { describeObjects: 0 }, planOpts), floor, limits);
-      emit({ type: 'phase', phase: 'export' });
-      const exportOne = makeObjectExporter({ cfg, deps, journal, writer, floor, emit, now });
-      await runPool(
-        stopReason ? [] : plans,
-        cfg.concurrency?.objects ?? CONFIG_DEFAULTS.objectConcurrency,
-        async (plan) => {
-          try {
-            await exportOne(plan);
-          } catch (e) {
-            if (e instanceof SafetyPause) {
-              stopReason ??= e.message;
-              return;
-            }
-            if (e instanceof CancelledError || signal?.aborted) {
-              stopReason ??= 'Cancelled';
-              return;
-            }
-            throw e;
-          }
-        },
-        () => stopReason !== undefined || signal?.aborted === true,
-      ).catch((e: unknown) => {
-        fatal = e;
-        stopReason ??= (e as Error).message;
+      const { run, resumed } = journal.begin({
+        config: cfg,
+        resumeKey: key,
+        orgId: org.orgId,
+        now: startedAt,
+        objects: check.resumable ? check.objects : plans.map((p) => p.object),
+        resume: check.resumable,
       });
-      if (signal?.aborted) stopReason ??= 'Cancelled';
+      const resumeNote = !check.resumable && check.reason && !deps.forceFresh ? check.reason : undefined;
+      if (resumeNote) warn(`Not resuming the earlier export in this folder: ${resumeNote}`);
+      if (planned.newSinceStart?.length) {
+        warn(
+          `${planned.newSinceStart.length} object(s) selected by these settings were not part of the export being resumed (${planned.newSinceStart.slice(0, 5).join(', ')}${planned.newSinceStart.length > 5 ? ', …' : ''}). They will be exported by the next run that starts from scratch.`,
+        );
+      }
+      emit({
+        type: 'plan',
+        objects: plans.length,
+        estimatedRecords: plans.reduce((s, p) => s + (p.estimatedRecords ?? 0), 0),
+        budget,
+        resumed,
+        ...(resumeNote ? { resumeNote } : {}),
+      });
+      if (budget.pctOfRemaining !== undefined && budget.pctOfRemaining > 50) {
+        warn(`This export is estimated to use about ${Math.round(budget.pctOfRemaining)}% of today's remaining API calls.`);
+      }
 
-      // ── Files ───────────────────────────────────────────────────────────────
-      let filesManifest: Manifest['files'];
-      const exportedObjects = journal.objects().filter((o) => o.status === 'done').map((o) => o.object);
-      if (!stopReason && cfg.files?.enabled && deps.files) {
-        emit({ type: 'phase', phase: 'files' });
-        try {
-          filesManifest = await deps.files({
-            conn,
-            cfg,
-            journal,
-            writer,
-            filesDir,
-            exportedObjects,
-            signal,
-            // Route warnings through `warn` so they are recorded in the manifest.
-            emit: (e) => (e.type === 'warning' ? warn(e.message) : emit(e)),
-            shouldPause: () => floor.breached || signal?.aborted === true,
-            apiHeadroom: () => floor.headroom,
-          });
-          if (floor.breached) stopReason = 'API safety floor reached during file downloads.';
-          if (signal?.aborted) stopReason ??= 'Cancelled';
-        } catch (e) {
-          if (e instanceof CancelledError) stopReason ??= 'Cancelled';
-          else {
+      const writer = getWriter(cfg.writer).create({
+        outDir,
+        baseName: cfg.baseName,
+        workDir,
+        columnMode: cfg.columnMode ?? 'typed',
+        ...(cfg.encrypt ? { password: deps.password } : {}),
+      });
+      try {
+        // Fails here, before any export work, when the password doesn't open an existing output.
+        await writer.open();
+      } catch (e) {
+        journal.setRunStatus('paused');
+        journal.close();
+        throw e;
+      }
+
+      let stopReason: string | undefined;
+      let fatal: unknown;
+      let finished = false;
+      try {
+        await writer.writeMetaTable(
+          '_relationships',
+          ['child_object', 'field', 'parent_object', 'relationship_name'],
+          plans.flatMap((p) =>
+            p.fields.flatMap((f) => (f.referenceTo ?? []).map((parent) => [p.object, f.name, parent, f.relationshipName ?? null])),
+          ),
+        );
+        await writer.writeMetaTable(
+          '_fields',
+          ['object', 'field', 'label', 'type', 'exported', 'skip_reason'],
+          plans.flatMap((p) => [
+            ...p.fields.map((f) => [p.object, f.name, f.label, f.type, 'true', null]),
+            ...p.skipped.map((s) => [p.object, s.name, null, null, 'false', s.reason]),
+          ]),
+        );
+
+        // ── Export objects ────────────────────────────────────────────────────
+        if (floor.breached) {
+          stopReason = `Remaining daily API calls (${Math.round(floor.remainingPct ?? 0)}%) are below the safety floor (${floor.floorPct}%).`;
+        }
+        // Gate on the work still to do (a resumed run has finished some objects already).
+        const pending = plans.filter((p) => journal.object(p.object)?.status !== 'done');
+        stopReason ??= checkBudget(estimateBudget(pending, { describeObjects: 0 }, planOpts), floor, limits);
+        emit({ type: 'phase', phase: 'export' });
+        const reexported: string[] = [];
+        const exportOne = makeObjectExporter({ cfg, deps, journal, writer, floor, emit, now, reexported });
+        const exportAll = (list: ObjectPlan[]) =>
+          runPool(
+            stopReason ? [] : list,
+            cfg.concurrency?.objects ?? CONFIG_DEFAULTS.objectConcurrency,
+            async (plan) => {
+              try {
+                await exportOne(plan);
+              } catch (e) {
+                if (e instanceof SafetyPause) {
+                  stopReason ??= e.message;
+                  return;
+                }
+                if (e instanceof CancelledError || signal?.aborted) {
+                  stopReason ??= 'Cancelled';
+                  return;
+                }
+                throw e;
+              }
+            },
+            () => stopReason !== undefined || signal?.aborted === true,
+          ).catch((e: unknown) => {
             fatal = e;
-            stopReason = (e as Error).message;
+            stopReason ??= (e as Error).message;
+          });
+        await exportAll(plans);
+        if (signal?.aborted) stopReason ??= 'Cancelled';
+        // One more attempt for objects that failed: it continues after their last good page.
+        if (!stopReason) {
+          const failed = plans.filter((p) => journal.object(p.object)?.status === 'failed');
+          if (failed.length > 0) await exportAll(failed);
+          if (signal?.aborted) stopReason ??= 'Cancelled';
+        }
+        if (reexported.length > 0) {
+          warn(
+            `${reexported.length} object(s) finished earlier in this export were exported again because the output no longer held them` +
+              `${cfg.writer === 'csv-zip' && cfg.encrypt ? ' (an encrypted CSV export keeps no plaintext copies between runs)' : ''}.`,
+          );
+        }
+
+        // ── Files ─────────────────────────────────────────────────────────────
+        let filesManifest: Manifest['files'];
+        const exportedObjects = journal.objects().filter((o) => o.status === 'done').map((o) => o.object);
+        if (!stopReason && cfg.files?.enabled && deps.files) {
+          emit({ type: 'phase', phase: 'files' });
+          try {
+            filesManifest = await deps.files({
+              conn,
+              cfg,
+              journal,
+              writer,
+              filesDir,
+              exportedObjects,
+              signal,
+              // Route warnings through `warn` so they are recorded in the manifest.
+              emit: (e) => (e.type === 'warning' ? warn(e.message) : emit(e)),
+              shouldPause: () => floor.breached || signal?.aborted === true,
+              apiHeadroom: () => floor.headroom,
+            });
+            if (floor.breached) stopReason = 'API safety floor reached during file downloads.';
+            if (signal?.aborted) stopReason ??= 'Cancelled';
+          } catch (e) {
+            if (e instanceof CancelledError) stopReason ??= 'Cancelled';
+            else {
+              fatal = e;
+              stopReason = (e as Error).message;
+            }
           }
         }
-      }
 
-      const objectRows = journal.objects();
-      const failedObjects = objectRows.filter((o) => o.status === 'failed').length;
-      const status: RunStatus = stopReason ? 'paused' : failedObjects > 0 || notExported.length > 0 ? 'partial' : 'complete';
-      const manifest = buildManifest({
-        cfg,
-        deps,
-        run: { runId: run.runId, startedAt: run.startedAt, finishedAt: now().toISOString(), status, resumed },
-        perms,
-        warnings,
-        budget,
-        plans,
-        objectRows,
-        notExported,
-        filesManifest,
-        outputs: [writer.outputPath],
-      });
+        const objectRows = journal.objects();
+        const failedObjects = objectRows.filter((o) => o.status === 'failed').map((o) => o.object);
+        const failedFiles = filesManifest?.failed ?? 0;
+        const status: RunStatus = stopReason
+          ? 'paused'
+          : failedObjects.length > 0 || failedFiles > 0 || notExported.length > 0
+            ? 'partial'
+            : 'complete';
+        // A partial run with something to retry keeps its journal: re-running the same export soon
+        // retries only what failed.
+        const retryable = status === 'partial' && (failedObjects.length > 0 || failedFiles > 0);
+        const retryUntil = retryable ? new Date(Date.parse(run.startedAt) + PARTIAL_RESUME_WINDOW_MS).toISOString() : undefined;
+        const finishedAt = now();
+        const manifest = buildManifest({
+          cfg,
+          deps,
+          run: {
+            runId: run.runId,
+            startedAt: run.startedAt,
+            finishedAt: finishedAt.toISOString(),
+            status,
+            resumed,
+            ...(resumeNote ? { resumeNote } : {}),
+            ...(retryUntil ? { retryUntil } : {}),
+          },
+          perms,
+          warnings,
+          budget,
+          plans,
+          objectRows,
+          notExported,
+          filesManifest,
+          outputs: [writer.outputPath],
+        });
 
-      if (stopReason) {
-        journal.setRunStatus('paused');
-        emit({ type: 'paused', reason: stopReason });
-        await writer.dispose();
+        if (stopReason) {
+          journal.setRunStatus('paused');
+          emit({ type: 'paused', reason: stopReason });
+          await writer.dispose();
+          journal.close();
+          finished = true;
+          if (fatal && !(fatal instanceof SfExfilError) && !isRetryable(fatal)) throw fatal;
+          return { status: 'paused', manifest, outputs: [], stopReason };
+        }
+
+        // ── Finalise ──────────────────────────────────────────────────────────
+        emit({ type: 'phase', phase: 'finalise' });
+        const rowsByObject = new Map(objectRows.map((r) => [r.object, r]));
+        const entries: ObjectStatusEntry[] = plans.map((p) => {
+          const r = rowsByObject.get(p.object);
+          const st = r?.status === 'done' ? 'done' : r?.status === 'failed' ? 'failed' : 'not_exported';
+          return { object: p.object, status: st, rows: st === 'done' ? (r?.rows ?? 0) : null, error: r?.error ?? null };
+        });
+        for (const n of notExported) {
+          if (await writer.hasTable(n.name)) entries.push({ object: n.name, status: 'not_exported', rows: null, error: n.reason });
+        }
+        const pruned = await writer.writeObjectStatus({ runId: run.runId, finishedAt: manifest.run.finishedAt, entries, prune: cfg.prune === true });
+        if (pruned.length > 0) manifest.pruned = pruned;
+        if (cfg.prune && filesManifest) {
+          const keep = new Set(journal.files().filter((x) => x.status === 'done' && x.path).map((x) => x.path as string));
+          const n = await pruneFiles(filesDir, keep);
+          if (n > 0) manifest.prunedFiles = n;
+        }
+        const totalRows = manifest.objects.reduce((s, o) => s + o.exported, 0);
+        const outputs = await writer.close({
+          manifest,
+          run: {
+            runId: run.runId,
+            startedAt: run.startedAt,
+            finishedAt: manifest.run.finishedAt,
+            status: status === 'complete' ? 'complete' : 'partial',
+            orgId: org.orgId,
+            username: org.username,
+            toolVersion: deps.toolVersion,
+            objects: manifest.objects.filter((o) => o.status === 'done').length,
+            rows: totalRows,
+          },
+          ...(filesManifest && filesManifest.downloaded > 0 ? { filesDir } : {}),
+          ...(retryable ? { resumable: true, keepStages: failedObjects } : {}),
+        });
+        manifest.outputs = outputs;
+        if (!cfg.encrypt) {
+          const mf = path.join(outDir, `${cfg.baseName}.manifest.json`);
+          await writePrivateFile(mf, JSON.stringify(manifest, null, 2));
+          manifest.outputs.push(mf);
+        }
+        journal.setRunStatus(status, finishedAt);
         journal.close();
         finished = true;
-        if (fatal && !(fatal instanceof SfExfilError) && !isRetryable(fatal)) throw fatal;
-        return { status: 'paused', manifest, outputs: [], stopReason };
-      }
-
-      // ── Finalise ────────────────────────────────────────────────────────────
-      emit({ type: 'phase', phase: 'finalise' });
-      const totalRows = manifest.objects.reduce((s, o) => s + o.exported, 0);
-      const outputs = await writer.close({
-        manifest,
-        run: {
-          runId: run.runId,
-          startedAt: run.startedAt,
-          finishedAt: manifest.run.finishedAt,
-          status: status === 'complete' ? 'complete' : 'partial',
-          orgId: org.orgId,
-          username: org.username,
-          toolVersion: deps.toolVersion,
-          objects: manifest.objects.filter((o) => o.status === 'done').length,
-          rows: totalRows,
-        },
-        ...(filesManifest && filesManifest.downloaded > 0 ? { filesDir } : {}),
-      });
-      manifest.outputs = outputs;
-      if (!cfg.encrypt) {
-        const mf = path.join(outDir, `${cfg.baseName}.manifest.json`);
-        await writePrivateFile(mf, JSON.stringify(manifest, null, 2));
-        manifest.outputs.push(mf);
-      }
-      journal.setRunStatus(status);
-      journal.close();
-      finished = true;
-      // Completed: the journal and any staging are no longer needed.
-      await rm(workDir, { recursive: true, force: true });
-      return { status, manifest, outputs: manifest.outputs };
-    } finally {
-      if (!finished) {
-        await writer.dispose().catch(() => {});
-        try {
-          journal.setRunStatus('paused');
-          journal.close();
-        } catch {
-          // already closed
+        // Nothing left to retry: the journal and any staging are no longer needed.
+        if (!retryable) await rm(workDir, { recursive: true, force: true });
+        return { status, manifest, outputs: manifest.outputs };
+      } finally {
+        if (!finished) {
+          await writer.dispose().catch(() => {});
+          try {
+            journal.setRunStatus('paused');
+            journal.close();
+          } catch {
+            // already closed
+          }
         }
       }
     }
@@ -490,18 +629,27 @@ type ExporterCtx = {
   floor: SafetyFloor;
   emit: (e: RunEvent) => void;
   now: () => Date;
+  /** Collects objects that were done but had to be exported again (their table was gone). */
+  reexported: string[];
 };
 
 function makeObjectExporter(x: ExporterCtx) {
-  const { deps, journal, writer, floor, emit, now } = x;
+  const { deps, journal, writer, floor, emit, now, reexported } = x;
   const { conn, signal } = deps;
 
   return async function exportObject(plan: ObjectPlan): Promise<void> {
     const name = plan.object;
-    const prev = journal.object(name);
+    let prev = journal.object(name);
     if (prev?.status === 'done') {
-      emit({ type: 'object', object: name, status: 'skipped', rows: prev.rows });
-      return;
+      if (await writer.hasTable(name)) {
+        emit({ type: 'object', object: name, status: 'skipped', rows: prev.rows });
+        return;
+      }
+      // Done in an earlier pass, but the output no longer holds it (an encrypted CSV export keeps
+      // no plaintext tables between runs): export it again.
+      reexported.push(name);
+      journal.resetObject(name, prev.api ?? plan.api);
+      prev = journal.object(name);
     }
     journal.startObject(name, prev?.api ?? plan.api);
     emit({ type: 'object', object: name, status: 'started', api: prev?.api ?? plan.api });
@@ -514,6 +662,8 @@ function makeObjectExporter(x: ExporterCtx) {
 
     let api = (prev?.api as 'rest' | 'bulk' | null) ?? plan.api;
     let resume: ObjectRow | undefined = canResume(prev, api, now()) ? prev : undefined;
+    // The journal says pages were kept, but the staging is gone: continuing would silently skip them.
+    if (resume && resume.lastPage > 0 && !(await writer.hasStage(name))) resume = undefined;
     if (prev && !resume && (prev.checkpoint || prev.jobId)) journal.resetObject(name, api);
 
     for (let attempt = 0; ; attempt++) {
@@ -548,21 +698,31 @@ function makeObjectExporter(x: ExporterCtx) {
       } catch (e) {
         if (e instanceof SafetyPause || e instanceof CancelledError || signal?.aborted || isFatal(e)) {
           // Leave staged pages in place: the journal knows where to resume.
+          await sink.release().catch(() => {});
           journal.finishObject(name, 'paused');
           emit({ type: 'object', object: name, status: 'paused', api, rows });
           throw e;
         }
-        await sink.abort().catch(() => {});
-        if (attempt === 0 && e instanceof BulkJobExpiredError) {
-          journal.resetObject(name, api);
+        // Staged pages and the journal's checkpoint are only ever dropped together, so a retry can
+        // never continue after pages that no longer exist.
+        const restart = async (nextApi: 'rest' | 'bulk') => {
+          await sink.abort().catch(() => {});
+          journal.resetObject(name, nextApi);
           resume = undefined;
+        };
+        if (attempt === 0 && e instanceof BulkJobExpiredError) {
+          await restart(api);
           continue;
         }
         if (attempt === 0 && api === 'bulk' && !resume && isBulkUnsupported(e)) {
           api = 'rest';
-          journal.resetObject(name, api);
+          await restart(api);
           continue;
         }
+        // A failed or vanished Bulk job can't be continued; anything else keeps its pages so a retry
+        // (later in this run, or a re-run) continues after the last good page.
+        if (e instanceof BulkJobFailedError || e instanceof BulkJobExpiredError) await restart(api);
+        else await sink.release().catch(() => {});
         const message = (e as Error).message;
         journal.finishObject(name, 'failed', undefined, message);
         emit({ type: 'object', object: name, status: 'failed', api, error: message });

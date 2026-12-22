@@ -59,13 +59,15 @@ function org() {
   });
   (o.perms as Record<string, boolean>)['PermissionsQueryAllFiles'] = true;
   const downloads: string[] = [];
+  /** Files the org answers 404 for (the download fails for that file only). */
+  const missing = new Set(['068000000000000005']);
   o.transport.on('GET', /\/sobjects\/(ContentVersion|Attachment)\/(\w+)\/(VersionData|Body)$/, (_r, m) => {
     const id = m[2] ?? '';
     downloads.push(id);
-    if (id === '068000000000000005') return json([{ errorCode: 'NOT_FOUND', message: 'The requested resource does not exist' }], 404);
+    if (missing.has(id)) return json([{ errorCode: 'NOT_FOUND', message: 'The requested resource does not exist' }], 404);
     return new Response(BLOBS[id] ?? '', { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
   });
-  return { o, downloads };
+  return { o, downloads, missing };
 }
 
 function cfg(over: Partial<RunConfig> = {}): RunConfig {
@@ -98,7 +100,8 @@ describe('files pipeline', () => {
   it('downloads latest versions, notes and attachments with checksums and links', async () => {
     const { o, downloads } = org();
     const r = await runExport(cfg(), deps(o));
-    expect(r.status).toBe('complete');
+    // One file is missing in the org (404), so the run is partial.
+    expect(r.status).toBe('partial');
     expect(downloads.sort()).toEqual(['00P000000000000001', '068000000000000001', '068000000000000003', '068000000000000004', '068000000000000005']);
     const out = path.join(dir, 'out');
     expect(await readFile(path.join(out, 'files/069000000000000001/068000000000000001_Report.pdf'), 'utf8')).toBe('PDF v2 bytes');
@@ -141,7 +144,7 @@ describe('files pipeline', () => {
     cv?.records.push({ Id: '../068000000000007', ContentDocumentId: '069000000000000005', Title: 'y', PathOnClient: 'y.txt', FileExtension: 'txt', FileType: 'TEXT', ContentSize: 1, Checksum: null, IsLatest: true });
     o.objects.get('Attachment')?.records.push({ Id: '00P000000000000002', ParentId: '../../escape', Name: 'z.txt', ContentType: 'text/plain', BodyLength: 1 });
     const r = await runExport(cfg(), deps(o));
-    expect(r.status).toBe('complete');
+    expect(r.status).toBe('partial');
     expect(downloads).not.toContain('068000000000000006');
     expect(downloads).not.toContain('00P000000000000002');
     expect(r.manifest.warnings.join(' ')).toMatch(/3 file record\(s\) had IDs that are not valid/);
@@ -188,10 +191,38 @@ describe('files pipeline', () => {
     const before = downloads.length;
     expect(before).toBeGreaterThanOrEqual(2);
     const second = await runExport(cfg({ concurrency: { files: 1 } }), deps(o));
-    expect(second.status).toBe('complete');
+    expect(second.status).toBe('partial');
     const again = downloads.slice(before);
     expect(new Set(again).size).toBe(again.length);
     expect(second.manifest.files?.downloaded).toBe(4);
     expect(downloads.filter((d) => d === '068000000000000001')).toHaveLength(1);
+  });
+
+  it('retries only the failed file when a partial run is re-run', async () => {
+    const { o, downloads, missing } = org();
+    const first = await runExport(cfg(), deps(o));
+    expect(first.status).toBe('partial');
+    expect(first.manifest.run.retryUntil).toBeDefined();
+    missing.clear(); // the file is back
+    const before = downloads.length;
+    const second = await runExport(cfg(), deps(o));
+    expect(second.status).toBe('complete');
+    expect(second.manifest.run.resumed).toBe(true);
+    expect(downloads.slice(before)).toEqual(['068000000000000005']);
+    expect(second.manifest.files).toMatchObject({ downloaded: 5, failed: 0 });
+    await expect(stat(path.join(dir, 'out', '.sf-exfil'))).rejects.toThrow();
+  });
+
+  it('downloads a finished file again when it is no longer on disk', async () => {
+    const { o, downloads, missing } = org();
+    missing.clear();
+    const ac = new AbortController();
+    await runExport(cfg({ concurrency: { files: 1 } }), deps(o, { signal: ac.signal, onEvent: () => downloads.length >= 2 && ac.abort() }));
+    const done = [...downloads];
+    await rm(path.join(dir, 'out', 'files'), { recursive: true, force: true });
+    const second = await runExport(cfg({ concurrency: { files: 1 } }), deps(o));
+    expect(second.status).toBe('complete');
+    for (const id of done) expect(downloads.filter((d) => d === id).length).toBeGreaterThanOrEqual(2);
+    expect(second.manifest.files?.downloaded).toBe(5);
   });
 });

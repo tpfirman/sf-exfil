@@ -57,7 +57,7 @@ describe('wizard ⇄ profile', () => {
       OBJECTS,
       new Set(['Account']),
       { ...DEFAULT_OPTIONS, includeDeleted: true, columnMode: 'text', safetyFloorPct: 30, files: { ...DEFAULT_OPTIONS.files, maxSizeMb: '1.5', includeTypes: 'pdf, .png pdf', excludeTypes: '' } },
-      { writer: 'csv-zip', outDir: ' ~/Backups ', baseName: '', encrypt: true },
+      { writer: 'csv-zip', outDir: ' ~/Backups ', baseName: '', encrypt: true, prune: true },
     );
     expect(p).toEqual({
       targetOrg: 'dev',
@@ -75,7 +75,7 @@ describe('wizard ⇄ profile', () => {
     expect(JSON.stringify(p)).not.toMatch(/password/i);
     const back = fromProfile(p);
     expect(back.options.files.maxSizeMb).toBe('1.5');
-    expect(back.destination).toEqual({ writer: 'csv-zip', outDir: '~/Backups', baseName: '', encrypt: true });
+    expect(back.destination).toEqual({ writer: 'csv-zip', outDir: '~/Backups', baseName: '', encrypt: true, prune: false });
     expect(toProfile('dev', OBJECTS, new Set(['Account']), back.options, back.destination)).toEqual(p);
   });
 

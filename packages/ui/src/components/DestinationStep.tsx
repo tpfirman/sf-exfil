@@ -86,6 +86,17 @@ export function DestinationStep(props: {
         </Field>
       </div>
 
+      {value.writer !== 'csv-zip' ? (
+        <div className="card">
+          <Check
+            label="Remove data of objects no longer selected"
+            hint="The database is updated in place. With this on, tables an earlier run created for objects you've since deselected are dropped, and downloaded files no longer in the export are deleted. Off: they're kept and marked as not selected in the _objects table."
+            checked={value.prune}
+            onChange={(v) => set('prune', v)}
+          />
+        </div>
+      ) : null}
+
       <div className="card">
         <Check
           label="Encrypt the output"
