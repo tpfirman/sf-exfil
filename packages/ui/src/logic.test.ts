@@ -88,6 +88,15 @@ describe('wizard ⇄ profile', () => {
     expect(fromProfile({}).options.logLevel).toBe('info');
   });
 
+  it('saves the "linked" files scope only when chosen, and reads it back', () => {
+    const sel = new Set(['Account']);
+    expect(toProfile('dev', OBJECTS, sel, DEFAULT_OPTIONS, DEFAULT_DESTINATION).files?.scope).toBeUndefined();
+    const p = toProfile('dev', OBJECTS, sel, { ...DEFAULT_OPTIONS, files: { ...DEFAULT_OPTIONS.files, scope: 'linked' } }, DEFAULT_DESTINATION);
+    expect(p.files?.scope).toBe('linked');
+    expect(fromProfile(p).options.files.scope).toBe('linked');
+    expect(fromProfile({}).options.files.scope).toBe('all');
+  });
+
   it('turns files off cleanly and parses type lists', () => {
     expect(toProfile('dev', OBJECTS, new Set(['Account']), { ...DEFAULT_OPTIONS, files: { ...DEFAULT_OPTIONS.files, enabled: false } }, DEFAULT_DESTINATION).files).toEqual({ enabled: false });
     expect(parseTypes(' .pdf;PNG,  zip pdf ')).toEqual(['PDF', 'PNG', 'ZIP']);

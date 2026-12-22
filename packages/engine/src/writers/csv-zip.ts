@@ -1,3 +1,4 @@
+import { FILES_README } from './file-views.js';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, readdir, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -167,7 +168,10 @@ export class CsvZipWriter implements Writer {
       if (f.endsWith('.csv')) entries.push({ name: f, file: path.join(this.#tablesDir, f) });
     }
     entries.push({ name: 'manifest.json', content: JSON.stringify(input.manifest, null, 2) });
-    if (input.filesDir) entries.push({ name: 'files', dir: input.filesDir });
+    if (input.filesDir) {
+      entries.push({ name: 'files', dir: input.filesDir });
+      entries.push({ name: 'README-files.txt', content: FILES_README });
+    }
     await writeZip(this.outputPath, entries, this.ctx.password);
     // The zip is the deliverable; remove plaintext intermediates. An unencrypted partial run keeps
     // them (as private as the zip itself) so a retry only re-exports what failed. An encrypted one

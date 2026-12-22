@@ -55,6 +55,12 @@ describe('allowlist: permitted reads', () => {
       body: j({ operation: 'queryAll', query: '  select Id from Account', contentType: 'CSV', columnDelimiter: 'COMMA', lineEnding: 'LF' }),
     }));
 
+  it('ContentDocumentLink read by document IDs', () =>
+    allowed({
+      method: 'GET',
+      path: `${V}/query?q=${encodeURIComponent("SELECT Id, LinkedEntityId FROM ContentDocumentLink WHERE ContentDocumentId IN ('069000000000001AAA', '069000000000002AAA')")}`,
+    }));
+
   it('composite batch of GETs', () =>
     allowed({
       method: 'POST',
@@ -171,6 +177,9 @@ describe('allowlist: every write path is blocked', () => {
     ['SOQL UPDATE TRACKING', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM FAQ__kav WITH DATA CATEGORY Geo__c AT usa__c UPDATE TRACKING')}` }],
     ['SOQL FOR VIEW', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account LIMIT 1 FOR VIEW')}` }],
     ['SOQL FOR REFERENCE (queryAll)', { method: 'GET', path: `${V}/queryAll?q=${encodeURIComponent('SELECT Id FROM Account for   reference')}` }],
+    ['ContentDocumentLink create', { method: 'POST', path: `${V}/sobjects/ContentDocumentLink`, body: j({ ContentDocumentId: '069000000000001AAA', LinkedEntityId: '001000000000001AAA' }) }],
+    ['ContentDocumentLink update', { method: 'PATCH', path: `${V}/sobjects/ContentDocumentLink/06A000000000001AAA`, body: j({ ShareType: 'C' }) }],
+    ['ContentDocumentLink delete', { method: 'DELETE', path: `${V}/sobjects/ContentDocumentLink/06A000000000001AAA` }],
     ['SOQL FOR UPDATE', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account FOR UPDATE')}` }],
     ['SOQL clause after a literal', { method: 'GET', path: `${V}/query?q=${encodeURIComponent("SELECT Id FROM Account WHERE Name = 'it\\'s' FOR VIEW")}` }],
     ['SOQL clause with + spaces', { method: 'GET', path: `${V}/query?q=SELECT+Id+FROM+Account+FOR+VIEW` }],

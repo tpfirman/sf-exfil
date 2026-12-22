@@ -14,6 +14,8 @@ export type FakeObject = {
   bulkUnsupported?: boolean;
   /** Reject ORDER BY Id, like Event Monitoring logs and FormulaFunction. */
   unsortable?: boolean;
+  /** Refuse queries without `<field> IN (…)` or `<field> = …`, as Salesforce does for ContentDocumentLink. */
+  requireFilterOn?: string;
   /** Make every SELECT on this object fail with this error. */
   queryError?: { status: number; errorCode: string; message: string };
 };
@@ -114,6 +116,9 @@ export class FakeOrg {
     const object = this.objects.get(m[2] ?? '');
     if (!object) return this.#ok([{ errorCode: 'INVALID_TYPE', message: `sObject type '${m[2]}' is not supported.` }], 400);
     if (object.queryError) return this.#ok([object.queryError], object.queryError.status);
+    if (object.requireFilterOn && !new RegExp(`\\b${object.requireFilterOn} (IN|=)`).test(m[3] ?? '')) {
+      return this.#ok([{ errorCode: 'MALFORMED_QUERY', message: `Implementation restriction: ${m[2]} requires a filter by a single Id on ${object.requireFilterOn}` }], 400);
+    }
     const preds = whereToPredicates(m[3]);
     const sorted = [...object.records].sort((a, b) => String(a['Id']).localeCompare(String(b['Id'])));
     const rows = sorted.filter((r) => preds.every((p) => p(r)));

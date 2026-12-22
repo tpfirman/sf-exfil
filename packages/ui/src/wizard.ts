@@ -24,6 +24,8 @@ export type Options = {
   logLevel: LogSetting;
   files: {
     enabled: boolean;
+    /** Every file in the org, or only files attached to records this export includes. */
+    scope: 'all' | 'linked';
     latestOnly: boolean;
     attachments: boolean;
     /** Max file size in MB as typed; empty = no limit. */
@@ -51,7 +53,7 @@ export const DEFAULT_OPTIONS: Options = {
   columnMode: 'typed',
   safetyFloorPct: 20,
   logLevel: 'info',
-  files: { enabled: true, latestOnly: true, attachments: true, maxSizeMb: '', includeTypes: '', excludeTypes: '' },
+  files: { enabled: true, scope: 'all', latestOnly: true, attachments: true, maxSizeMb: '', includeTypes: '', excludeTypes: '' },
 };
 
 export const DEFAULT_DESTINATION: Destination = { writer: 'duckdb', outDir: '', baseName: '', encrypt: false, prune: false };
@@ -81,6 +83,7 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
     files: o.files.enabled
       ? {
           enabled: true,
+          ...(o.files.scope === 'linked' ? { scope: 'linked' as const } : {}),
           latestOnly: o.files.latestOnly,
           attachments: o.files.attachments,
           ...(o.files.maxSizeMb.trim() && Number.isFinite(mb) && mb > 0 ? { maxSizeBytes: Math.round(mb * 1024 * 1024) } : {}),
@@ -105,6 +108,7 @@ export function fromProfile(p: Profile): { org?: string; selection: Pick<Profile
       logLevel: p.logging?.level ?? DEFAULT_OPTIONS.logLevel,
       files: {
         enabled: f?.enabled ?? true,
+        scope: f?.scope ?? 'all',
         latestOnly: f?.latestOnly ?? true,
         attachments: f?.attachments ?? true,
         maxSizeMb: f?.maxSizeBytes !== undefined ? String(Math.round((f.maxSizeBytes / 1024 / 1024) * 100) / 100) : '',

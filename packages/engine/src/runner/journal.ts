@@ -116,6 +116,7 @@ export class Journal {
         expected INTEGER, error TEXT, updated_at TEXT);
       CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, status TEXT NOT NULL, path TEXT, size INTEGER,
         sha256 TEXT, checksum_ok INTEGER, error TEXT);
+      CREATE TABLE IF NOT EXISTS exported_id (id TEXT PRIMARY KEY) WITHOUT ROWID;
     `);
     // Journals written by older versions lack these columns.
     const cols = new Set((db.prepare('PRAGMA table_info(run)').all() as Array<{ name: string }>).map((c) => c.name));
@@ -247,7 +248,7 @@ export class Journal {
     const hash = hashConfig(i.resumeKey);
     const run: RunRow = { runId: randomUUID(), configHash: hash, startedAt: i.now.toISOString(), status: 'running', orgId: i.orgId, finishedAt: null };
     this.#db.transaction(() => {
-      this.#db.exec('DELETE FROM run; DELETE FROM objects; DELETE FROM files;');
+      this.#db.exec('DELETE FROM run; DELETE FROM objects; DELETE FROM files; DELETE FROM exported_id;');
       this.#db
         .prepare('INSERT INTO run (run_id, config_hash, config, started_at, status, org_id, objects, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)')
         .run(run.runId, hash, JSON.stringify(i.config), run.startedAt, run.status, i.orgId, JSON.stringify(i.objects));
@@ -308,10 +309,30 @@ export class Journal {
     this.#db.prepare('UPDATE objects SET job_id = ?, job_created_at = ? WHERE object = ?').run(jobId, createdAt, name);
   }
 
-  public checkpoint(name: string, cp: Checkpoint, page: number, rows: number): void {
-    this.#db
-      .prepare(`UPDATE objects SET checkpoint = ?, last_page = ?, rows = ?, updated_at = datetime('now') WHERE object = ?`)
-      .run(JSON.stringify(cp), page, rows, name);
+  /**
+   * Record that a page is durable. `ids` (the page's record IDs, for a files scope of `linked`) are
+   * saved in the same transaction, so the IDs of every journalled page are always known.
+   */
+  public checkpoint(name: string, cp: Checkpoint, page: number, rows: number, ids?: Array<string | null>): void {
+    const update = this.#db.prepare(`UPDATE objects SET checkpoint = ?, last_page = ?, rows = ?, updated_at = datetime('now') WHERE object = ?`);
+    if (!ids || ids.length === 0) {
+      update.run(JSON.stringify(cp), page, rows, name);
+      return;
+    }
+    const insert = this.#db.prepare('INSERT OR IGNORE INTO exported_id (id) VALUES (?)');
+    this.#db.transaction(() => {
+      update.run(JSON.stringify(cp), page, rows, name);
+      for (const id of ids) if (id) insert.run(id);
+    })();
+  }
+
+  /** Whether a record with this ID was exported by this run (the API's 18-character IDs). */
+  public wasExported(id: string): boolean {
+    return this.#db.prepare('SELECT 1 FROM exported_id WHERE id = ?').get(id) !== undefined;
+  }
+
+  public exportedIdCount(): number {
+    return (this.#db.prepare('SELECT count(*) AS n FROM exported_id').get() as { n: number }).n;
   }
 
   public finishObject(name: string, status: 'done' | 'failed' | 'paused', rows?: number, error?: string): void {
@@ -348,3 +369,4 @@ export class Journal {
       .run(row.id, row.status, row.path, row.size, row.sha256, row.checksumOk, row.error);
   }
 }
+

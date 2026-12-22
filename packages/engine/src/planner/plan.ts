@@ -2,7 +2,8 @@ import type { ClassifiedObject, FieldDescribe, SObjectDescribe } from '../discov
 import { BULK_SOQL_MAX, REST_SOQL_MAX, selectFields, type SkippedField, soqlLength } from '../fields/filter.js';
 import { buildSoql } from '../query/soql.js';
 
-export type QueryApi = 'rest' | 'bulk';
+/** `driven`: REST queries filtered on batches of another object's IDs (ContentDocumentLink). */
+export type QueryApi = 'rest' | 'bulk' | 'driven';
 
 export type PlanOptions = {
   /** Objects estimated below this many records use REST (default 50,000). */
@@ -11,6 +12,8 @@ export type PlanOptions = {
   includeFormula?: boolean;
   restPageSize?: number;
   bulkMaxRecords?: number;
+  /** Approximate record counts of driven objects' key objects (ContentDocument), for the estimate. */
+  drivenKeys?: Record<string, number>;
 };
 
 export type ObjectPlan = {
@@ -30,6 +33,9 @@ export type ObjectPlan = {
    * (000000000000000AAA): they can't be paged by Id or deduplicated on it.
    */
   idIsKey: boolean;
+  /** For a driven object: how it is read, and roughly how many key IDs there are. */
+  drivenBy?: { keyObject: string; field: string; batch: number };
+  drivenKeys?: number;
 };
 
 export type PlanProblem = { object: string; problem: string };
@@ -64,6 +70,22 @@ export function planObject(
 
   let api: QueryApi;
   let reason: string;
+  if (obj.drivenBy) {
+    if (!restFits) return { object: obj.name, problem: `Too many fields for one SOQL query (${names.length} fields).` };
+    const keys = opts.drivenKeys?.[obj.drivenBy.keyObject];
+    return {
+      object: obj.name,
+      api: 'driven',
+      reason: `Read in batches of ${obj.drivenBy.batch} ${obj.drivenBy.keyObject} IDs (Salesforce requires the filter)`,
+      includeDeleted,
+      fields,
+      skipped,
+      soql: buildSoql(obj.name, names, { where: `${obj.drivenBy.field} IN (…)` }),
+      idIsKey: true,
+      drivenBy: obj.drivenBy,
+      ...(keys !== undefined ? { drivenKeys: keys } : {}),
+    };
+  }
   if (obj.bulkUnsupported) {
     api = 'rest';
     reason = 'Bulk API does not support this object';
@@ -141,7 +163,11 @@ export function estimateBudget(
   for (const p of plans) {
     const n = p.estimatedRecords ?? 0;
     if (p.api === 'rest') rest += Math.max(1, Math.ceil((n + 1) / restPage));
-    else {
+    else if (p.api === 'driven') {
+      const keys = p.drivenKeys ?? 0;
+      // Key ID pages, one query per batch of keys, and the odd follow-up page.
+      rest += Math.max(1, Math.ceil((keys + 1) / restPage)) + Math.ceil(keys / (p.drivenBy?.batch ?? 200)) + 1;
+    } else {
       bulkJobs++;
       bulk += 8 + Math.max(1, Math.ceil(n / bulkPage));
     }

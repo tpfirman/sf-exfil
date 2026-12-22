@@ -42,6 +42,16 @@ export function OptionsStep({ value, onChange, onBack, onNext }: { value: Option
         <Check label="Download Files, Notes and Attachments" hint="Each file costs one API call. Checksums are verified against Salesforce." checked={f.enabled} onChange={(v) => setFiles('enabled', v)} />
         {f.enabled ? (
           <div className="indent">
+            <fieldset className="radios">
+              <legend>Which files</legend>
+              <label>
+                <input type="radio" name="files-scope" checked={f.scope === 'all'} onChange={() => setFiles('scope', 'all')} /> All files in the org
+              </label>
+              <label>
+                <input type="radio" name="files-scope" checked={f.scope === 'linked'} onChange={() => setFiles('scope', 'linked')} /> Only files attached to exported records{' '}
+                <span className="field-hint">a file linked only to its owner, a group or a library is skipped</span>
+              </label>
+            </fieldset>
             <Check label="Latest version only" checked={f.latestOnly} onChange={(v) => setFiles('latestOnly', v)} />
             <Check label="Include classic Attachments" checked={f.attachments} onChange={(v) => setFiles('attachments', v)} />
             <div className="grid-3">

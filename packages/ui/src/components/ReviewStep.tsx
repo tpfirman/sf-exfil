@@ -70,7 +70,7 @@ export function ReviewStep(props: {
               value={fmt(plan.budget.apiCalls)}
               sub={pct !== undefined ? `${pct < 1 ? '<1' : Math.round(pct)}% of today's remaining` : undefined}
             />
-            <Stat label="Files" value={profile.files?.enabled ? 'yes' : 'no'} sub={profile.files?.enabled ? 'counted when listed' : undefined} />
+            <Stat label="Files" value={profile.files?.enabled ? 'yes' : 'no'} sub={profile.files?.enabled ? (profile.files.scope === 'linked' ? 'attached to exported records; counted when listed' : 'all in the org; counted when listed') : undefined} />
           </div>
 
           <div className="card">

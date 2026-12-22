@@ -12,6 +12,8 @@ export type Registry = {
   bulkUnsupportedSuffixes: string[];
   systemSuffixes: string[];
   historyNotBusiness: string[];
+  /** Objects that can only be queried filtered on another object's IDs. */
+  drivenBy: Record<string, { keyObject: string; field: string; batch: number }>;
   systemObjects: string[];
 };
 
@@ -29,6 +31,7 @@ export const REGISTRY: Registry = {
   bulkUnsupportedSuffixes: registryJson.bulkUnsupportedSuffixes,
   systemSuffixes: registryJson.systemSuffixes,
   historyNotBusiness: registryJson.historyNotBusiness,
+  drivenBy: stripComments(registryJson.drivenBy as unknown as Record<string, { keyObject: string; field: string; batch: number }>),
   systemObjects: registryJson.systemObjects,
 };
 
@@ -56,6 +59,7 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
   const bulkUnsupported =
     reg.bulkUnsupported.includes(name) || endsWithAny(name, reg.bulkUnsupportedSuffixes) !== undefined;
   const filesNote = reg.filesPipeline[name];
+  const drivenBy = reg.drivenBy[name];
 
   const base = {
     name,
@@ -64,6 +68,7 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
     bulkUnsupported,
     ...(requiredFilter ? { requiredFilter } : {}),
     ...(filesNote ? { filesPipeline: true } : {}),
+    ...(drivenBy ? { drivenBy } : {}),
   };
   const out = (category: ObjectCategory, businessDefault: boolean, note?: string): ClassifiedObject => ({
     ...base,
@@ -77,8 +82,8 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
   if (name.endsWith('__b')) return out('bigObject', false, 'Big Object: excluded by default');
   if (name.endsWith('__x')) return out('external', false, 'External Object: data lives outside Salesforce');
   if (reg.unsupported[name]) return out('unsupported', false, reg.unsupported[name]);
-  // Plain export is impossible without a per-parent filter; the files pipeline queries it in batches.
-  if (name === 'ContentDocumentLink') return out('standard', false, filesNote);
+  // Needs a filter on another object's IDs: read in batches of them (never with Bulk).
+  if (drivenBy) return out('standard', true, `Read in batches of ${drivenBy.batch} ${drivenBy.keyObject} IDs`);
 
   if (reg.systemObjects.includes(name) || endsWithAny(name, reg.systemSuffixes) || g.customSetting) {
     return out('system', false, g.customSetting ? 'Custom setting' : undefined);

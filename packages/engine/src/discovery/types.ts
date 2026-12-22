@@ -72,4 +72,6 @@ export type ClassifiedObject = {
   filesPipeline?: boolean;
   /** Why the object is excluded/hidden, for display. */
   note?: string;
+  /** Read in batches filtered on another object's IDs (registry `drivenBy`), never with Bulk. */
+  drivenBy?: { keyObject: string; field: string; batch: number };
 };

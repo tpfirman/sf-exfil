@@ -30,7 +30,7 @@ export async function discover(
 
 /** Objects that can be exported as plain objects at all (some are not selected by default). */
 export function isExportable(o: ClassifiedObject): boolean {
-  return o.category !== 'unsupported' && o.category !== 'bigObject' && o.category !== 'external' && o.name !== 'ContentDocumentLink';
+  return o.category !== 'unsupported' && o.category !== 'bigObject' && o.category !== 'external';
 }
 
 /** Names selected by a quick-select preset. */

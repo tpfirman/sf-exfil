@@ -28,7 +28,7 @@ export type Overview = {
 
 export type PlannedObject = {
   name: string;
-  api: 'rest' | 'bulk';
+  api: 'rest' | 'bulk' | 'driven';
   reason: string;
   estimatedRecords: number | null;
   fields: number;

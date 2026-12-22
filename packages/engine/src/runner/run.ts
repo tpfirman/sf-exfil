@@ -19,6 +19,8 @@ import { CSV_FORMULA_NOTE, LIVE_ORG_NOTE, type Manifest, type ObjectManifest } f
 import { BUDGET_OVERHEAD, type BudgetEstimate, estimateBudget, isPlanProblem, type ObjectPlan, type PlanOptions, planObject } from '../planner/plan.js';
 import { BulkJobExpiredError, BulkJobFailedError, readBulk } from '../query/bulk2.js';
 import { readRestKeyset } from '../query/rest-keyset.js';
+import { readDriven } from '../query/driven.js';
+import { canQueryAllFiles } from '../files/pipeline.js';
 import { buildSoql } from '../query/soql.js';
 import type { SourceItem } from '../query/source.js';
 import type { SafeConnection } from '../safe/safe-connection.js';
@@ -302,11 +304,20 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
       includeFormula: cfg.includeFormula,
       restPageSize: deps.tuning?.restPageSize,
       bulkMaxRecords: deps.tuning?.bulkMaxRecords,
+      drivenKeys: Object.fromEntries(
+        selected
+          .map((n) => byName.get(n)?.drivenBy?.keyObject)
+          .filter((k): k is string => k !== undefined)
+          .map((k) => [k, byName.get(k)?.approxCount ?? 0]),
+      ),
     };
     // /limits/recordCount omits some objects (e.g. field history, which can be huge). Count those
     // exactly so the REST-vs-Bulk choice is informed; one API call each.
     const counted = new Map<string, number>();
-    const uncounted = selected.filter((n) => describes.has(n) && byName.get(n)?.approxCount === undefined && !byName.get(n)?.bulkUnsupported);
+    // A driven object can't be counted without its filter; its estimate comes from its key object.
+    const uncounted = selected.filter(
+      (n) => describes.has(n) && byName.get(n)?.approxCount === undefined && !byName.get(n)?.bulkUnsupported && !byName.get(n)?.drivenBy,
+    );
     if (uncounted.length > 0) log.info(`Counting ${uncounted.length} objects Salesforce has no approximate count for.`);
     await runPool(uncounted, 4, async (n) => {
       const o = byName.get(n) as DiscoveredObject;
@@ -321,6 +332,9 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
       const p = planObject(o, d, o.approxCount ?? counted.get(n), planOpts);
       if (isPlanProblem(p)) notExported.push({ name: n, reason: p.problem });
       else plans.push(p);
+    }
+    if (plans.some((p) => p.api === 'driven') && (await canQueryAllFiles(conn, signal)) === false) {
+      warn('Your user lacks "Query All Files"; ContentDocumentLink will only hold links to files shared with you.');
     }
     const budget = estimateBudget(plans, { describeObjects: missing.length, remainingApiCalls: limits.DailyApiRequests?.Remaining }, planOpts);
     floor.updateFromLimits(limits);
@@ -559,6 +573,14 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps, ins: Instruments)
         resumed,
         ...(resumeNote ? { resumeNote } : {}),
       });
+      if (cfg.files?.enabled && cfg.files.scope === 'linked') {
+        const records = plans.reduce((s, p) => s + (p.estimatedRecords ?? 0), 0);
+        if (records * 40 > 1e9) {
+          warn(
+            `Downloading only linked files keeps the ID of every exported record in .sf-exfil/run.db while the export runs: about ${(records * 40 / 1e9).toFixed(1)} GB for ~${fmtN(records)} records. It is deleted when the export finishes.`,
+          );
+        }
+      }
       if (budget.pctOfRemaining !== undefined && budget.pctOfRemaining > 50) {
         warn(`This export is estimated to use about ${Math.round(budget.pctOfRemaining)}% of today's remaining API calls.`);
       }
@@ -835,13 +857,13 @@ function makeObjectExporter(x: ExporterCtx) {
 
     log.debug(`${plan.reason}. ${plan.fields.length} fields, SOQL ${plan.soql.length} chars: ${plan.soql}`);
     let expected = prev?.expected ?? null;
-    if (expected === null) {
+    if (expected === null && plan.api !== 'driven') {
       activity.set(name, 'counting');
       expected = await exactCount(conn, plan, signal);
       journal.setExpected(name, expected);
     }
 
-    let api = (prev?.api as 'rest' | 'bulk' | null) ?? plan.api;
+    let api = (prev?.api as 'rest' | 'bulk' | 'driven' | null) ?? plan.api;
     let resume: ObjectRow | undefined = canResume(prev, api, now()) ? prev : undefined;
     // The journal says pages were kept, but the staging is gone: continuing would silently skip them.
     if (resume && resume.lastPage > 0 && !(await writer.hasStage(name))) {
@@ -851,6 +873,8 @@ function makeObjectExporter(x: ExporterCtx) {
     if (resume) log.info(`Continuing after page ${resume.lastPage} (${fmtN(resume.rows)} rows kept).`);
     if (prev && !resume && (prev.checkpoint || prev.jobId)) journal.resetObject(name, api);
 
+    // A files scope of `linked` needs every exported record's ID (not for links or placeholder IDs).
+    const recordIds = x.cfg.files?.enabled === true && x.cfg.files.scope === 'linked' && plan.idIsKey && plan.api !== 'driven' && !FILE_OBJECTS.has(name);
     for (let attempt = 0; ; attempt++) {
       const sink = await writer.beginObject(
         { object: name, fields: plan.fields, key: plan.idIsKey ? 'Id' : null },
@@ -860,13 +884,13 @@ function makeObjectExporter(x: ExporterCtx) {
       try {
         const bulkFinished = resume?.checkpoint?.kind === 'bulk' && resume.checkpoint.nextLocator === null;
         if (!bulkFinished) {
-          activity.set(name, api === 'bulk' ? 'starting Bulk job' : 'reading');
+          activity.set(name, api === 'bulk' ? 'starting Bulk job' : api === 'driven' ? `reading by ${plan.drivenBy?.keyObject ?? 'key'} IDs` : 'reading');
           const source = openSource(api, plan, resume);
           for await (const item of source) {
             activity.set(name, 'reading');
             const page = await sink.writePage(item.batch);
             rows += item.batch.rows.length;
-            journal.checkpoint(name, item.checkpoint, page, rows);
+            journal.checkpoint(name, item.checkpoint, page, rows, recordIds ? idsOf(item.batch) : undefined);
             emit({ type: 'progress', object: name, rows, expected });
             // No `break` on the final page: the source must run to completion (e.g. to delete its Bulk job).
             if (item.done) continue;
@@ -893,7 +917,7 @@ function makeObjectExporter(x: ExporterCtx) {
         }
         // Staged pages and the journal's checkpoint are only ever dropped together, so a retry can
         // never continue after pages that no longer exist.
-        const restart = async (nextApi: 'rest' | 'bulk') => {
+        const restart = async (nextApi: 'rest' | 'bulk' | 'driven') => {
           await sink.abort().catch(() => {});
           journal.resetObject(name, nextApi);
           resume = undefined;
@@ -926,13 +950,26 @@ function makeObjectExporter(x: ExporterCtx) {
 
   function canResume(prev: ObjectRow | undefined, api: string, at: Date): boolean {
     if (!prev || prev.api !== api) return false;
+    if (api === 'driven') return prev.checkpoint?.kind === 'driven';
     if (api === 'rest') return prev.checkpoint?.kind === 'rest' && !prev.checkpoint.unordered;
     if (!prev.jobId) return false;
     const created = prev.jobCreatedAt ? Date.parse(prev.jobCreatedAt) : NaN;
     return Number.isFinite(created) && at.getTime() - created < BULK_RESULT_MAX_AGE_MS;
   }
 
-  function openSource(api: 'rest' | 'bulk', plan: ObjectPlan, resume: ObjectRow | undefined): AsyncGenerator<SourceItem> {
+  function openSource(api: 'rest' | 'bulk' | 'driven', plan: ObjectPlan, resume: ObjectRow | undefined): AsyncGenerator<SourceItem> {
+    if (api === 'driven' && plan.drivenBy) {
+      const cp = resume?.checkpoint;
+      return readDriven(conn, {
+        object: plan.object,
+        fields: plan.fields,
+        drivenBy: plan.drivenBy,
+        includeDeleted: plan.includeDeleted,
+        ...(cp?.kind === 'driven' && cp.lastKeyId ? { afterKeyId: cp.lastKeyId } : {}),
+        ...(deps.tuning?.restPageSize ? { keyPageSize: deps.tuning.restPageSize } : {}),
+        ...(signal ? { signal } : {}),
+      });
+    }
     if (api === 'rest') {
       const cp = resume?.checkpoint;
       return readRestKeyset(conn, {
@@ -973,6 +1010,14 @@ function makeObjectExporter(x: ExporterCtx) {
   }
 }
 
+/** Objects the files pipeline downloads; their own records don't make other files relevant. */
+const FILE_OBJECTS = new Set(['ContentVersion', 'ContentDocument', 'Attachment', 'ContentNote']);
+
+function idsOf(batch: SourceItem['batch']): Array<string | null> {
+  const i = batch.columns.indexOf('Id');
+  return i < 0 ? [] : batch.rows.map((r) => r[i] ?? null);
+}
+
 function buildManifest(i: {
   cfg: RunConfig;
   deps: RunDeps;
@@ -995,13 +1040,14 @@ function buildManifest(i: {
     return {
       name: p.object,
       status: r?.status === 'done' || r?.status === 'failed' || r?.status === 'paused' ? r.status : 'pending',
-      api: (r?.api as 'rest' | 'bulk' | null) ?? p.api,
+      api: (r?.api as 'rest' | 'bulk' | 'driven' | null) ?? p.api,
       apiReason: p.reason,
       soql: p.soql,
       expected,
       exported,
       ...(expected !== null ? { delta: exported - expected } : {}),
       ...(expected !== null && exported !== expected && REGISTRY.countUnreliable[p.object] ? { countNote: REGISTRY.countUnreliable[p.object] } : {}),
+      ...(p.api === 'driven' ? { countNote: `${p.object} can't be counted without a filter on ${p.drivenBy?.keyObject ?? 'its key object'} IDs.` } : {}),
       fieldsExported: p.fields.length,
       fieldsSkipped: p.skipped,
       ...(r?.error ? { error: r.error } : {}),

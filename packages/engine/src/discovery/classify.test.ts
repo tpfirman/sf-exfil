@@ -38,7 +38,7 @@ describe('classifyObject', () => {
     ['UserRecordAccess', 'unsupported', false],
     ['NotQueryable', 'unsupported', false],
     ['OldThing', 'unsupported', false],
-    ['ContentDocumentLink', 'standard', false],
+    ['ContentDocumentLink', 'standard', true],
     ['ContentVersion', 'standard', true],
     ['Attachment', 'standard', true],
   ])('%s is %s (business default %s)', (name, category, business) => {
@@ -75,9 +75,12 @@ describe('selectPreset', () => {
     expect(sel).toContain('Account');
     expect(sel).toContain('AccountHistory');
     expect(sel).toContain('acme__Widget__c');
-    for (const n of ['AccountShare', 'ApexClass', 'Archive__b', 'Remote__x', 'UserRecordAccess', 'ContentDocumentLink']) {
+    for (const n of ['AccountShare', 'ApexClass', 'Archive__b', 'Remote__x', 'UserRecordAccess']) {
       expect(sel).not.toContain(n);
     }
+    // Exported in batches of ContentDocument IDs, so it is business data like any other link.
+    expect(sel).toContain('ContentDocumentLink');
+    expect(byName['ContentDocumentLink']?.drivenBy).toEqual({ keyObject: 'ContentDocument', field: 'ContentDocumentId', batch: 200 });
   });
   // Found by a full export of a real Developer Edition org.
   it.each([

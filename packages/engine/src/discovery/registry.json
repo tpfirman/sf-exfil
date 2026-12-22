@@ -106,6 +106,10 @@
     "SetupAuditTrail",
     "KnowledgeArticleVersionHistory"
   ],
+  "drivenBy": {
+    "$comment": "Objects Salesforce only lets you query filtered on another object's IDs. They are read in batches of `batch` key IDs (field IN (...)).",
+    "ContentDocumentLink": { "keyObject": "ContentDocument", "field": "ContentDocumentId", "batch": 200 }
+  },
   "systemObjects": [
     "ActiveFeatureLicenseMetric",
     "ActivePermSetLicenseMetric",
