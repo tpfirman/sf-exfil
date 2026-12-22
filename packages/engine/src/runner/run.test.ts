@@ -278,6 +278,20 @@ describe('runExport', () => {
     expect(r.manifest.objects.map((x) => x.name).sort()).toEqual(plan.plans.map((p) => p.object).sort());
   });
 
+  it('exports field history only for the selected objects when asked', async () => {
+    const o = org();
+    for (const name of ['AccountHistory', 'Invoice__History']) {
+      o.add({ describe: { name, label: name, custom: name.endsWith('__History'), queryable: true, fields: fields(['Id', 'id'], ['Field', 'string']) }, records: makeRecords('017', 2) });
+    }
+    const all = await planExport(cfg(), deps(o));
+    expect(all.plans.map((p) => p.object)).toEqual(expect.arrayContaining(['AccountHistory', 'Invoice__History']));
+    const sel = await planExport(cfg({ preset: 'none', objects: ['Account', 'Invoice__History'], history: 'selected' }), deps(o));
+    expect(sel.plans.map((p) => p.object).sort()).toEqual(['Account', 'AccountHistory']);
+    expect(sel.warnings.some((w) => w.includes('history objects listed in objects') && w.includes('Invoice__History'))).toBe(true);
+    const none = await planExport(cfg({ history: 'none' }), deps(o));
+    expect(none.plans.map((p) => p.object).some((n) => n.endsWith('History'))).toBe(false);
+  });
+
   it('planExport reports the budget problem a run would stop on', async () => {
     const o = org();
     o.api = { used: 7_999_900, max: 10_000_000 };
@@ -307,8 +321,9 @@ describe('runExport', () => {
       describe: { name: 'AccountHistory', label: 'Account History', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Field', 'string']) },
       records: makeRecords('017', 4),
       approxCount: undefined,
+      // recordCount does not report history objects; make the exact COUNT() look large.
+      count: 2_000_000,
     });
-    // recordCount does not report history objects; make the exact COUNT() look large.
     const orig = o.transport.request.bind(o.transport);
     o.transport.request = async (req) => {
       if (req.path.includes('recordCount')) {
@@ -316,13 +331,12 @@ describe('runExport', () => {
         const body = (await res.json()) as { sObjects: Array<{ name: string }> };
         return new Response(JSON.stringify({ sObjects: body.sObjects.filter((x) => x.name !== 'AccountHistory') }), { status: 200 });
       }
-      if (req.path.includes(encodeURIComponent('SELECT COUNT() FROM AccountHistory'))) {
-        return new Response(JSON.stringify({ totalSize: 2_000_000, done: true, records: [] }), { status: 200 });
-      }
       return orig(req);
     };
     const r = await runExport(cfg(), deps(o));
     expect(r.manifest.objects.find((x) => x.name === 'AccountHistory')).toMatchObject({ api: 'bulk', exported: 4 });
+    // Planning counted it in a composite batch, not with a call of its own.
+    expect(o.transport.requests.some((q) => q.method === 'POST' && q.path.endsWith('/composite/batch') && (q.body ?? '').includes('COUNT()'))).toBe(true);
   });
 
   it('exports objects that cannot be sorted by Id with an unordered query', async () => {

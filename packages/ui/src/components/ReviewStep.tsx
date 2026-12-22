@@ -91,6 +91,16 @@ export function ReviewStep(props: {
                 <dt>Encrypted</dt>
                 <dd>{plan.config.encrypt ? 'yes' : 'no'}</dd>
               </div>
+              {plan.config.history && plan.config.history !== 'preset' ? (
+                <div>
+                  <dt>Field history</dt>
+                  <dd>
+                    {plan.config.history === 'none'
+                      ? 'none'
+                      : `only for the selected objects (${fmt(plan.objects.filter((o) => /History$/.test(o.name)).length)} history objects)`}
+                  </dd>
+                </div>
+              ) : null}
             </dl>
           </div>
 

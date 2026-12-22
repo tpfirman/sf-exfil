@@ -6,7 +6,7 @@ import { SafeConnection } from '../safe/safe-connection.js';
 import { FakeTransport, NO_WAIT, json } from '../test/fake-transport.js';
 import { ACCOUNT, GLOBAL } from '../test/fixtures/global.js';
 import { DescribeCache } from './cache.js';
-import { approximateCounts, describeObjects } from './describe.js';
+import { approximateCounts, describeObjects, exactCounts } from './describe.js';
 import { discover } from './discover.js';
 import { checkPermissions } from './preflight.js';
 
@@ -105,5 +105,33 @@ describe('DescribeCache', () => {
 
   it('rejects path-like org ids', () => {
     expect(() => new DescribeCache('/tmp', '../../etc', '62.0')).toThrow();
+  });
+});
+
+describe('exactCounts', () => {
+  it('counts 25 objects per composite call, with filters and queryAll, and maps failures to null', async () => {
+    const t = new FakeTransport();
+    const seen: string[][] = [];
+    t.on('POST', `${V}/composite/batch`, (req) => {
+      const { batchRequests } = JSON.parse(req.body ?? '{}') as { batchRequests: Array<{ url: string }> };
+      seen.push(batchRequests.map((b) => b.url));
+      return json({
+        hasErrors: true,
+        results: batchRequests.map((b) =>
+          b.url.includes('Broken') ? { statusCode: 500, result: [{ errorCode: 'UNKNOWN_EXCEPTION', message: 'x' }] } : { statusCode: 200, result: { totalSize: 7, done: true, records: [] } },
+        ),
+      });
+    });
+    const objects = Array.from({ length: 27 }, (_, i) => ({ name: i === 3 ? 'Broken' : `Obj${i}__c` }));
+    objects[5] = { name: 'Filtered', where: "Status = 'Open'", includeDeleted: true } as (typeof objects)[number];
+    const progress: number[] = [];
+    const counts = await exactCounts(conn(t), objects, { onProgress: (d) => progress.push(d) });
+    expect(seen.map((s) => s.length)).toEqual([25, 2]);
+    expect(counts.get('Broken')).toBeNull();
+    expect(counts.get('Obj0__c')).toBe(7);
+    expect(counts.size).toBe(27);
+    const filtered = decodeURIComponent(seen[0]?.[5] ?? '');
+    expect(filtered).toBe(`${V}/queryAll?q=SELECT COUNT() FROM Filtered WHERE Status = 'Open'`);
+    expect(progress).toEqual([25, 27]);
   });
 });

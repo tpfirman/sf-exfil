@@ -72,4 +72,6 @@ export type ClassifiedObject = {
   filesPipeline?: boolean;
   /** Why the object is excluded/hidden, for display. */
   note?: string;
+  /** For a field history object: the object(s) whose changes it records, when they could be told. */
+  historyOf?: string[];
 };
