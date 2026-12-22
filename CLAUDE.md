@@ -138,13 +138,13 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
 - Local try-out: run `pnpm build` from the repo root, because the mise shims only work inside the repo. Then `sf exfil …` uses the linked plugin.
 
 ## Git workflow
-- One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
+- One feature branch per feature set (for example `feat/logging`), branched from `dev` and merged into `dev` with `--no-ff` (PRs into `dev` run no CI, so run `pnpm check` locally). `dev` goes to `main` in one PR, which runs CI. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
 - Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 
 ## Status
 Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 screens, checked against `sfx-dev` in headless Chromium.
-- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (Linux, macOS, Windows) on pushes to main and on PRs, stub `exfil diag`
+- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (Linux, macOS, Windows) on pushes to main and on PRs into main, stub `exfil diag`
 - [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
 - [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
 - [x] Discovery, field filter, limits (`engine/src/discovery`, `fields`, `limits`)
