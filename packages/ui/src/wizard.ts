@@ -1,5 +1,5 @@
 import { profileSelection } from './selection.js';
-import type { OrgObject, Profile } from './types.js';
+import type { LogSetting, OrgObject, Profile } from './types.js';
 
 export type Step = 'org' | 'data' | 'options' | 'destination' | 'review' | 'progress' | 'report';
 
@@ -20,6 +20,8 @@ export type Options = {
   includeFormula: boolean;
   columnMode: 'typed' | 'text';
   safetyFloorPct: number;
+  /** The run log's level (`~/.sf-exfil/logs/<alias>/`); debug also shows request lines in the live console. */
+  logLevel: LogSetting;
   files: {
     enabled: boolean;
     latestOnly: boolean;
@@ -48,6 +50,7 @@ export const DEFAULT_OPTIONS: Options = {
   includeFormula: true,
   columnMode: 'typed',
   safetyFloorPct: 20,
+  logLevel: 'info',
   files: { enabled: true, latestOnly: true, attachments: true, maxSizeMb: '', includeTypes: '', excludeTypes: '' },
 };
 
@@ -74,6 +77,7 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
     encrypt: d.encrypt,
     ...(d.prune && d.writer !== 'csv-zip' ? { prune: true } : {}),
     safetyFloorPct: o.safetyFloorPct,
+    ...(o.logLevel !== 'info' ? { logging: { level: o.logLevel } } : {}),
     files: o.files.enabled
       ? {
           enabled: true,
@@ -98,6 +102,7 @@ export function fromProfile(p: Profile): { org?: string; selection: Pick<Profile
       includeFormula: p.includeFormula ?? DEFAULT_OPTIONS.includeFormula,
       columnMode: p.columnMode ?? DEFAULT_OPTIONS.columnMode,
       safetyFloorPct: p.safetyFloorPct ?? DEFAULT_OPTIONS.safetyFloorPct,
+      logLevel: p.logging?.level ?? DEFAULT_OPTIONS.logLevel,
       files: {
         enabled: f?.enabled ?? true,
         latestOnly: f?.latestOnly ?? true,

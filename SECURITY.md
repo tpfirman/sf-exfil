@@ -35,6 +35,11 @@ sf-exfil handles access to Salesforce orgs and exports of business data. Please 
 - **Private to you:** an export runs with a umask of `077`. The output folder (when sf-exfil creates it), databases and their journal files, CSV parts, downloaded files and the manifest can't be read by other users on the same computer. A database updated in place is made private again even if an older version left it readable. Folders you already had keep their permissions.
 - **CSV and spreadsheets:** org data can come from outsiders (web forms, email-to-case, community users). CSV cells that would run as a spreadsheet formula get a leading `'`, so opening an export in Excel, LibreOffice or Google Sheets can't run them. The manifest records this (`csvFormulasEscaped`). The database writers keep exact values.
 
+- **Run logs** (`~/.sf-exfil/logs/<alias>/`) are private to you (folder `0700`, files `0600`) and are not encrypted, even for an encrypted export.
+  - **What they contain:** object names, the SOQL used (field names and filters), file record IDs, request paths without query strings, status codes and Salesforce error messages. Never record values, passwords or tokens.
+  - **Scrubbing:** every line passes through a scrubber that removes anything shaped like a session ID, bearer token or token parameter.
+  - **Turning them off:** set the log level to `off` (`--log-level off`, `logging.level`, or the UI's Run log option) to write none.
+
 ## Encryption strength
 
 - **Passwords** must be at least 12 characters, checked by the CLI, the UI and the engine itself. A passphrase of several words is best.

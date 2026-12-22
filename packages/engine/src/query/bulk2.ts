@@ -25,6 +25,10 @@ export type BulkReadOptions = {
   /** Retries for a results page whose body stream fails mid-way. */
   pageRetries?: number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** Called after every status poll that finds the job still running, with the time spent waiting so far. */
+  onPoll?: (job: QueryJobInfo, waitedMs: number) => void;
+  /** Called before a results page is fetched again after its body stream failed. */
+  onPageRetry?: (info: { attempt: number; delayMs: number; error: unknown }) => void;
   /** Delete the job after the last page has been read (frees org storage). Default true. */
   deleteWhenDone?: boolean;
 };
@@ -33,12 +37,13 @@ export type BulkReadOptions = {
 export async function waitForJob(
   conn: SafeConnection,
   jobId: string,
-  opts: Pick<BulkReadOptions, 'signal' | 'poll' | 'sleep'> = {},
+  opts: Pick<BulkReadOptions, 'signal' | 'poll' | 'sleep' | 'onPoll'> = {},
 ): Promise<QueryJobInfo> {
   const sleep = opts.sleep ?? defaultSleep;
   let delay = opts.poll?.initialMs ?? 1000;
   const maxMs = opts.poll?.maxMs ?? 20_000;
   const factor = opts.poll?.factor ?? 1.5;
+  let waited = 0;
   for (;;) {
     if (opts.signal?.aborted) throw new CancelledError();
     let job: QueryJobInfo;
@@ -52,7 +57,9 @@ export async function waitForJob(
     if (job.state === 'Failed' || job.state === 'Aborted') {
       throw new BulkJobFailedError(`Bulk query job ${job.state.toLowerCase()}: ${job.errorMessage ?? 'no message'}`);
     }
+    opts.onPoll?.(job, waited);
     await sleep(delay, opts.signal);
+    waited += delay;
     delay = Math.min(maxMs, Math.round(delay * factor));
   }
 }
@@ -134,7 +141,9 @@ export async function* readBulk(conn: SafeConnection, o: BulkReadOptions): Async
       } catch (e) {
         // conn.request already retried failures before headers; this covers body-stream failures.
         if (attempt >= pageRetries || !(isRetryable(e) || isStreamError(e))) throw e;
-        await sleep(1000 * 2 ** attempt, o.signal);
+        const delayMs = 1000 * 2 ** attempt;
+        o.onPageRetry?.({ attempt: attempt + 1, delayMs, error: e });
+        await sleep(delayMs, o.signal);
       }
     }
     const done = page.nextLocator === null;

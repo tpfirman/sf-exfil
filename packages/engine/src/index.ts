@@ -41,6 +41,7 @@ export { Journal, hashConfig, PARTIAL_RESUME_WINDOW_MS, type RunStatus, type Res
 export { checkResume, inspectResume, resumeKey, workDirOf, type ResumeSummary, type ResumeVerdict } from './runner/resume.js';
 export { FolderLockedError } from './util/lock.js';
 export * from './manifest/manifest.js';
+export * from './log/index.js';
 export { createFilesStage, contentVersionFilter, fetchLinks, type FileItem } from './files/pipeline.js';
 export { safeFileName } from './files/naming.js';
 export { MIN_PASSWORD_LENGTH, passwordProblem } from './util/password.js';

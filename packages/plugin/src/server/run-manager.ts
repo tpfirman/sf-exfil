@@ -45,6 +45,8 @@ export type RunManagerDeps = {
 };
 
 const MAX_EVENTS = 5000;
+/** Log lines have their own buffer, so a flood of debug lines can't push progress events out. */
+const MAX_LOG_EVENTS = 2000;
 
 type ActiveRun = Omit<RunSnapshot, 'lastSeq'> & { input: StartInput; controller: AbortController; done: Promise<void> };
 
@@ -55,6 +57,7 @@ type ActiveRun = Omit<RunSnapshot, 'lastSeq'> & { input: StartInput; controller:
 export class RunManager {
   #run: ActiveRun | undefined;
   #events: SequencedEvent[] = [];
+  #logs: SequencedEvent[] = [];
   #seq = 0;
   readonly #listeners = new Set<(e: SequencedEvent) => void>();
 
@@ -81,7 +84,16 @@ export class RunManager {
 
   /** Events after `afterSeq`, for a browser that reconnects. */
   public eventsAfter(afterSeq: number): SequencedEvent[] {
-    return this.#events.filter((e) => e.seq > afterSeq);
+    const a = this.#events.filter((e) => e.seq > afterSeq);
+    const b = this.#logs.filter((e) => e.seq > afterSeq);
+    const out: SequencedEvent[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length || j < b.length) {
+      if (j >= b.length || (i < a.length && (a[i] as SequencedEvent).seq < (b[j] as SequencedEvent).seq)) out.push(a[i++] as SequencedEvent);
+      else out.push(b[j++] as SequencedEvent);
+    }
+    return out;
   }
 
   public subscribe(fn: (e: SequencedEvent) => void): () => void {
@@ -92,6 +104,7 @@ export class RunManager {
   public start(input: StartInput): RunSnapshot {
     if (this.active) throw new RunConflictError();
     this.#events = [];
+    this.#logs = [];
     this.#seq = 0;
     this.#launch(input, randomUUID());
     return this.snapshot() as RunSnapshot;
@@ -148,6 +161,9 @@ export class RunManager {
         onEvent: (e) => this.#push(e),
         files: this.deps.files(),
         forceFresh: input.fresh ?? false,
+        logName: input.org,
+        // The live console shows info and up, and debug lines when the run log is at debug.
+        logEvents: input.config.logging?.level === 'debug' ? 'debug' : 'info',
         ...(this.deps.cacheDir ? { cacheDir: this.deps.cacheDir } : {}),
         ...(this.deps.tuning ? { tuning: this.deps.tuning } : {}),
       })
@@ -175,8 +191,9 @@ export class RunManager {
 
   #push(event: SequencedEvent['event']): void {
     const e = { seq: ++this.#seq, event };
-    this.#events.push(e);
-    if (this.#events.length > MAX_EVENTS) this.#events.splice(0, this.#events.length - MAX_EVENTS);
+    const [buf, max] = event.type === 'log' ? [this.#logs, MAX_LOG_EVENTS] : [this.#events, MAX_EVENTS];
+    buf.push(e);
+    if (buf.length > max) buf.splice(0, buf.length - max);
     for (const fn of this.#listeners) fn(e);
   }
 }

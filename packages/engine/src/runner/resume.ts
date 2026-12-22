@@ -12,8 +12,8 @@ export function workDirOf(outDir: string): string {
  * those that only change how fast it runs or how it finishes. Discovery results are not part of
  * it; a resumed run reuses the object list the journal recorded.
  */
-export function resumeKey(cfg: RunConfig): Omit<RunConfig, 'concurrency' | 'prune'> {
-  const { concurrency: _c, prune: _p, ...rest } = cfg;
+export function resumeKey(cfg: RunConfig): Omit<RunConfig, 'concurrency' | 'prune' | 'logging'> {
+  const { concurrency: _c, prune: _p, logging: _l, ...rest } = cfg;
   return rest;
 }
 

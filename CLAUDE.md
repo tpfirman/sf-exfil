@@ -115,6 +115,19 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
 - `_objects` (`writer.writeObjectStatus`): each object's status in the last run, its last full success, rows and error. A failed object's old table is kept. With `cfg.prune`, DB writers drop tables listed in `_objects` that aren't in this run (never tables sf-exfil didn't create), and `files/prune.ts` deletes files not in this run's `_files`. CSV writes a per-run `_objects.csv` and never prunes.
 - Tests: `test/fake-org.ts` is an in-memory org (describes, counts, keyset SOQL, Bulk jobs, and the `Sforce-Limit-Info` header). `runner/run.test.ts` covers resume, expiry, safety floor, failure isolation and the fallback.
 
+## Logging (engine/src/log, runner/activity.ts)
+- `runExport` wraps the run in `withRunLog`. It opens a per-run file log (`openRunLog`) at `stateDir()/logs/<logName>/run-<startISO>.log`: 0700 folder, 0600 file, sync writes, `.N.log` parts after `maxFileMB`, and the oldest runs beyond `retain` pruned.
+- **Log lines as events.** Lines at or above `deps.logEvents` (default info) are also sent as `{ type: 'log' }` events. The CLI passes `warn`, or `info` with `--verbose`. RunManager passes `info`, or `debug` when the file is at debug, and keeps log events in their own 2,000-entry ring buffer.
+- **Events as log lines.** The wrapper writes the existing events (phase, warning, object, paused) to the log marked `restates: true`, so consoles that already print those events skip them.
+- `cfg.logging` (`level`, `retain`, `maxFileMB`) is part of `RunConfig` but left out of `resumeKey`, like `concurrency` and `prune`.
+- Every line goes through `redact()` (session IDs, Bearer/OAuth, token parameters) before any sink sees it. That is a backstop: never log tokens, headers, request bodies or record values in the first place.
+- **Where the lines come from:**
+  - `SafeConnection.onRequest` reports each attempt and scheduled retry (method, resource without query, status or error code, ms). The object comes from `withLogObject` (AsyncLocalStorage), so concurrent objects are told apart without threading a logger through.
+  - Bulk `onPoll` and `onPageRetry` report job polls and page refetches.
+  - The `api` event is sent on every 1% change of the `Sforce-Limit-Info` usage; the log gets a line every 5%, plus a warning within 10 points of the floor.
+  - `Activity` and the heartbeat write "Still working: …" after 30 s with nothing at info or above (`tuning.heartbeat` in tests).
+- A sink that throws is ignored. A log that can't be opened becomes a warning, and the run carries on without it.
+
 ## Files pipeline (engine/src/files/pipeline.ts)
 - `createFilesStage()` is passed to `runExport` as `deps.files`, and runs when `cfg.files.enabled` is set.
 - Listing:
@@ -136,6 +149,7 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
   - `exfil objects list`
   - `exfil profile init`
   - `exfil status -d <dir>`: what the folder's journal holds (no Salesforce calls).
+  - `exfil run --log-level`/`--log-retain`: the run log, prints its path at the start and the end.
   - `exfil diag`
 - Commands stay thin: profile parsing and validation (ajv) and `resolveProfile` defaults live in the engine, so the UI can reuse them.
   - Default output folder: `~/sf-exfil/{alias}`

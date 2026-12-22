@@ -53,6 +53,16 @@ export const PROFILE_SCHEMA = {
       type: 'boolean',
       description: 'Drop tables (and downloaded files) left from earlier runs for objects no longer selected. Database outputs only.',
     },
+    logging: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'The run log under ~/.sf-exfil/logs/<alias>/. Changing it never stops an export from resuming.',
+      properties: {
+        level: { enum: ['debug', 'info', 'warn', 'error', 'off'], description: 'Lowest level written (default info)' },
+        retain: { type: 'integer', minimum: 1, maximum: 1000, description: 'Run logs kept per org (default 10)' },
+        maxFileMB: { type: 'integer', minimum: 1, maximum: 4096, description: 'Start a new part file after this many MB (default 50)' },
+      },
+    },
     files: {
       type: 'object',
       additionalProperties: false,

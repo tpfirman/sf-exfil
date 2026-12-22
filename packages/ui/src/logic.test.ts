@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createApi, parseBlock } from './api.js';
 import { MIN_PASSWORD_LENGTH as ENGINE_MIN } from '@sf-exfil/engine';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from './components/DestinationStep.js';
-import { EMPTY_PROGRESS, reduceEvent, summarise } from './progress.js';
+import { EMPTY_PROGRESS, MAX_LOG_LINES, reduceEvent, reduceEventAt, sinceActivity, summarise } from './progress.js';
 import { presetNames, profileSelection, selectionFromProfile } from './selection.js';
 import { bootSession, SESSION_KEY } from './session.js';
 import type { OrgObject, StreamEvent } from './types.js';
@@ -79,6 +79,15 @@ describe('wizard ⇄ profile', () => {
     expect(toProfile('dev', OBJECTS, new Set(['Account']), back.options, back.destination)).toEqual(p);
   });
 
+  it('saves a log level other than the default, and reads it back', () => {
+    const sel = new Set(['Account']);
+    expect(toProfile('dev', OBJECTS, sel, DEFAULT_OPTIONS, DEFAULT_DESTINATION).logging).toBeUndefined();
+    const p = toProfile('dev', OBJECTS, sel, { ...DEFAULT_OPTIONS, logLevel: 'debug' }, DEFAULT_DESTINATION);
+    expect(p.logging).toEqual({ level: 'debug' });
+    expect(fromProfile(p).options.logLevel).toBe('debug');
+    expect(fromProfile({}).options.logLevel).toBe('info');
+  });
+
   it('turns files off cleanly and parses type lists', () => {
     expect(toProfile('dev', OBJECTS, new Set(['Account']), { ...DEFAULT_OPTIONS, files: { ...DEFAULT_OPTIONS.files, enabled: false } }, DEFAULT_DESTINATION).files).toEqual({ enabled: false });
     expect(parseTypes(' .pdf;PNG,  zip pdf ')).toEqual(['PDF', 'PNG', 'ZIP']);
@@ -117,6 +126,28 @@ describe('progress model', () => {
     expect(m).toMatchObject({ state: 'paused', phase: 'export', warnings: ['careful'], pausedReason: 'Cancelled', files: { done: 1, total: 4 } });
     expect(summarise(m)).toEqual({ done: 1, failed: 1, running: 0, rows: 20 });
     expect(reduceEvent(m, { type: 'state', state: 'running' }).pausedReason).toBeNull();
+  });
+});
+
+describe('progress model: activity', () => {
+  it('keeps the newest log lines, API usage, the log file and the last activity time', () => {
+    let m = reduceEventAt(EMPTY_PROGRESS, { type: 'state', state: 'running' }, 'T0');
+    expect(m.lastActivityAt).toBeNull();
+    m = reduceEventAt(m, { type: 'plan', objects: 1, estimatedRecords: 1, resumed: false, logFile: '/l/run.log', budget: { apiCalls: 1, withOverhead: 2, bulkJobs: 0, breakdown: { describes: 0, rest: 1, bulk: 0, files: 0 } } }, 'T1');
+    expect(m).toMatchObject({ logFile: '/l/run.log', lastActivityAt: 'T1' });
+    for (let i = 0; i < MAX_LOG_LINES + 5; i++) m = reduceEventAt(m, { type: 'log', ts: `L${i}`, level: 'debug', msg: `m${i}` }, 'ignored');
+    expect(m.logs).toHaveLength(MAX_LOG_LINES);
+    expect(m.logs[0]).toEqual({ ts: 'L5', level: 'debug', msg: 'm5' });
+    expect(m.lastActivityAt).toBe(`L${MAX_LOG_LINES + 4}`);
+    m = reduceEventAt(m, { type: 'api', used: 5, max: 10, floorPct: 20 }, 'T2');
+    expect(m.api).toEqual({ used: 5, max: 10, floorPct: 20 });
+  });
+
+  it('says how long the run has been quiet', () => {
+    const m = { ...EMPTY_PROGRESS, lastActivityAt: '2026-12-22T00:00:00.000Z' };
+    expect(sinceActivity(EMPTY_PROGRESS, 0)).toBeNull();
+    expect(sinceActivity(m, Date.parse('2026-12-22T00:00:12.000Z'))).toEqual({ text: '12 s ago', stale: false });
+    expect(sinceActivity(m, Date.parse('2026-12-22T00:01:05.000Z'))).toEqual({ text: '1 min 5 s ago', stale: true });
   });
 });
 

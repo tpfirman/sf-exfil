@@ -1,4 +1,5 @@
 import type { SelectionPreset } from '../discovery/discover.js';
+import type { LogSetting } from '../log/logger.js';
 import type { ColumnMode, WriterId } from '../writers/types.js';
 
 export type FilesConfig = {
@@ -13,6 +14,16 @@ export type FilesConfig = {
   excludeTypes?: string[];
   /** Include legacy Attachment bodies (default true). */
   attachments?: boolean;
+};
+
+/** The run's log file (`~/.sf-exfil/logs/<alias>/run-<start>.log`). Not part of the resume key. */
+export type LoggingConfig = {
+  /** Lowest level written to the file (default `info`); `off` writes none. */
+  level?: LogSetting;
+  /** Run logs kept per org alias, this one included (default 10). */
+  retain?: number;
+  /** Start a new part file after this many MB (default 50). */
+  maxFileMB?: number;
 };
 
 /** Everything that defines an export. Saved as a profile; hashed to decide whether a re-run resumes. */
@@ -40,6 +51,7 @@ export type RunConfig = {
    * outputs only (a CSV zip is always a fresh snapshot). Default false.
    */
   prune?: boolean;
+  logging?: LoggingConfig;
 };
 
 export const CONFIG_DEFAULTS = {

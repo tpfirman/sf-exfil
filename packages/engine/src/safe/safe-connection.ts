@@ -18,6 +18,28 @@ export type QueryJobInfo = {
   [k: string]: unknown;
 };
 
+/**
+ * One HTTP attempt, reported to `onRequest` listeners for logging. Carries no headers, bodies or
+ * query strings: `resource` is the path relative to the API version root, without `?…`.
+ */
+export type RequestEvent =
+  | { kind: 'response'; method: string; resource: string; status?: number; error?: string; ms: number; attempt: number }
+  | { kind: 'retry'; method: string; resource: string; error: string; attempt: number; retries: number; delayMs: number };
+
+/** A short, secret-free description of a request failure: status and error code, or the network code. */
+export function errorSummary(e: unknown): string {
+  if (e instanceof ApiError) return `HTTP ${e.status}${e.errorCode ? ` ${e.errorCode}` : ''}`;
+  const any = e as { code?: unknown; cause?: { code?: unknown }; name?: unknown } | undefined;
+  const code = any?.code ?? any?.cause?.code;
+  if (typeof code === 'string') return code;
+  return typeof any?.name === 'string' ? any.name : 'Error';
+}
+
+export function resourceOf(path: string): string {
+  const bare = path.split('?')[0] ?? path;
+  return bare.replace(/^\/services\/data\/v\d+\.\d+\/?/, '') || bare;
+}
+
 export type CompositeBatchResult = { statusCode: number; result: unknown };
 
 export type SafeConnectionOptions = {
@@ -65,6 +87,7 @@ export class SafeConnection {
   #requestCount = 0;
   #apiUsage: ApiUsage | undefined;
   readonly #usageListeners = new Set<(u: ApiUsage) => void>();
+  readonly #requestListeners = new Set<(e: RequestEvent) => void>();
 
   public constructor(transport: Transport, opts: SafeConnectionOptions) {
     if (!/^\d{2,3}\.\d$/.test(opts.apiVersion)) throw new Error(`Invalid API version "${opts.apiVersion}"`);
@@ -89,6 +112,22 @@ export class SafeConnection {
     return () => this.#usageListeners.delete(fn);
   }
 
+  /** Subscribe to every HTTP attempt and scheduled retry (for logging). Returns an unsubscribe function. */
+  public onRequest(fn: (e: RequestEvent) => void): () => void {
+    this.#requestListeners.add(fn);
+    return () => this.#requestListeners.delete(fn);
+  }
+
+  #report(e: RequestEvent): void {
+    for (const fn of this.#requestListeners) {
+      try {
+        fn(e);
+      } catch {
+        // A listener must never break a request.
+      }
+    }
+  }
+
   /** Build `/services/data/vXX.X/<rel>`. */
   public dataPath(rel: string): string {
     return `/services/data/v${this.apiVersion}/${rel.replace(/^\/+/, '')}`;
@@ -105,10 +144,35 @@ export class SafeConnection {
    */
   public async request(req: HttpRequest, retry?: Partial<RetryOptions>): Promise<Response> {
     checkRequest(req, this.#ownedJobs);
-    const opts: RetryOptions = { ...this.#retry, ...retry, signal: req.signal ?? retry?.signal };
-    return withRetry(async () => {
+    const base: RetryOptions = { ...this.#retry, ...retry, signal: req.signal ?? retry?.signal };
+    const resource = resourceOf(req.path);
+    const opts: RetryOptions = {
+      ...base,
+      onRetry: (info) => {
+        base.onRetry?.(info);
+        this.#report({
+          kind: 'retry',
+          method: req.method,
+          resource,
+          error: errorSummary(info.error),
+          attempt: info.attempt,
+          retries: base.retries,
+          delayMs: info.delayMs,
+        });
+      },
+    };
+    return withRetry(async (attempt) => {
       this.#requestCount++;
-      const res = await this.#transport.request(req);
+      const t0 = performance.now();
+      const took = () => Math.round(performance.now() - t0);
+      let res: Response;
+      try {
+        res = await this.#transport.request(req);
+      } catch (e) {
+        this.#report({ kind: 'response', method: req.method, resource, error: errorSummary(e), ms: took(), attempt });
+        throw e;
+      }
+      this.#report({ kind: 'response', method: req.method, resource, status: res.status, ms: took(), attempt });
       const usage = parseLimitInfo(res.headers.get('sforce-limit-info'));
       if (usage) {
         this.#apiUsage = usage;

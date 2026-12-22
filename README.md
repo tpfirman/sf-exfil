@@ -147,6 +147,24 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
   - Pre-release note: outputs encrypted earlier with a password shorter than 12 characters can't be updated in place; write to a new file name or folder.
   - **While a run is in progress**, CSV parts and downloaded files are unencrypted in the output folder. They are private to you and deleted when the run finishes, but deleted files can be recovered from the disk. For sensitive data, use an output folder on an encrypted disk.
 
+### Logs
+
+Every run writes a log to `~/.sf-exfil/logs/<alias>/run-<start time>.log`, readable only by you. It records what the run is doing and why it might be slow:
+- phases, describes and the plan
+- each object's start, page progress, fallbacks and result
+- every retry, with the error and how long it waits
+- Bulk job polls
+- API usage as it rises
+- a "Still working: …" line when nothing else happened for 30 seconds
+
+It never contains record data, passwords or tokens. Anything shaped like a Salesforce session ID or bearer token is scrubbed from every line anyway.
+
+- **Levels:** `debug`, `info` (default), `warn`, `error`, or `off`. Set them with `--log-level`, a profile's `logging.level`, or the Run log option in the UI. `debug` adds every API request (method, resource, status, time), without query strings.
+- **Retention:** the newest 10 runs are kept per org (`--log-retain`, `logging.retain`). A log rolls over to a `.2.log` part after 50 MB (`logging.maxFileMB`).
+- **Resuming:** changing the log settings never stops an export from resuming.
+- **Console:** the CLI shows warnings, such as retries and the API usage nearing the floor. Add `--verbose` to see the info lines as well. The web UI's progress screen has an **Activity** panel with the live log, a daily API usage tile, and the time since the run last reported anything.
+- **Encrypted exports:** the log is not encrypted. It names objects and records errors, but holds no record data; use `off` if even that is too much.
+
 ### Safety
 
 - **Read-only.** A request allowlist blocks anything that could change org data, before it is sent.
