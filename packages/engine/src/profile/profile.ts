@@ -78,6 +78,8 @@ export const PROFILE_SCHEMA = {
         includeTypes: stringList,
         excludeTypes: stringList,
         attachments: { type: 'boolean' },
+        scope: { enum: ['all', 'linked'], description: '"linked": only files attached to exported records' },
+        linkedIgnore: { ...stringList, description: 'With scope "linked": objects whose links never count (default User, Group, ContentWorkspace, CollaborationGroup)' },
       },
     },
   },

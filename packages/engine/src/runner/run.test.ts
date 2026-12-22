@@ -6,9 +6,9 @@ import type { OrgInfo } from '../auth/org.js';
 import { SafeConnection } from '../safe/safe-connection.js';
 import { FakeOrg, fields, makeRecords } from '../test/fake-org.js';
 import { NO_WAIT } from '../test/fake-transport.js';
-import { readDuckTable, readSqliteTable, readZip } from '../test/read-output.js';
+import { readCsvZipTable, readDuckTable, readSqliteTable, readZip } from '../test/read-output.js';
 import type { RunConfig } from './config.js';
-import { planExport, type RunEvent, runExport } from './run.js';
+import { type FilesStageContext, planExport, type RunEvent, runExport } from './run.js';
 import { checkResume, inspectResume } from './resume.js';
 import Database from 'better-sqlite3-multiple-ciphers';
 
@@ -430,6 +430,111 @@ function failQueries(o: FakeOrg, match: string, times = 1) {
 
 const DAY = 24 * 3600_000;
 const workDir = () => path.join(dir, 'out', '.sf-exfil');
+
+describe('files scope "linked"', () => {
+  /** A files stage that only reports which IDs the journal holds. */
+  function spyStage(seen: { ids: Record<string, boolean>; count: number }) {
+    return async (ctx: FilesStageContext) => {
+      seen.count = ctx.journal.exportedIdCount();
+      for (const id of ['001000000000000001', '001000000000000005', '003000000000000007', '005000000000000001']) seen.ids[id] = ctx.journal.wasExported(id);
+      return { count: 0, downloaded: 0, failed: 0, skipped: 0, totalBytes: 0, checksumMatches: 0, checksumMismatches: 0, failures: [] };
+    };
+  }
+
+  it('records exported IDs (REST and Bulk) only for the linked scope', async () => {
+    const seen = { ids: {} as Record<string, boolean>, count: 0 };
+    const objects = ['Account', 'Contact'];
+    await runExport(cfg({ preset: 'none', objects, files: { enabled: true, scope: 'linked' } }), deps(org(), { files: spyStage(seen) }));
+    expect(seen.count).toBe(12);
+    expect(seen.ids).toEqual({ '001000000000000001': true, '001000000000000005': true, '003000000000000007': true, '005000000000000001': false });
+
+    const all = { ids: {} as Record<string, boolean>, count: 0 };
+    await runExport(cfg({ preset: 'none', objects, files: { enabled: true }, outDir: path.join(dir, 'all') }), deps(org(), { files: spyStage(all) }));
+    expect(all.count).toBe(0);
+  });
+
+  it('keeps the recorded IDs across a pause and resume', async () => {
+    const o = org();
+    const ac = new AbortController();
+    const c = cfg({ preset: 'none', objects: ['Account'], files: { enabled: true, scope: 'linked' } });
+    const first = await runExport(c, {
+      ...deps(o, { files: spyStage({ ids: {}, count: 0 }) }),
+      signal: ac.signal,
+      onEvent: (e) => {
+        if (e.type === 'progress' && e.object === 'Account' && e.rows >= 2) ac.abort();
+      },
+    });
+    expect(first.status).toBe('paused');
+    const seen = { ids: {} as Record<string, boolean>, count: 0 };
+    const second = await runExport(c, deps(o, { files: spyStage(seen) }));
+    expect(second.manifest.run.resumed).toBe(true);
+    expect(seen.count).toBe(5);
+    expect(seen.ids['001000000000000001']).toBe(true);
+  });
+});
+
+describe('ContentDocumentLink', () => {
+  const docId = (i: number) => `069${String(i).padStart(15, '0')}`;
+  function withLinks(docs = 5) {
+    const o = org();
+    o.add({ describe: { name: 'ContentDocument', label: 'Document', custom: false, queryable: true, fields: fields(['Id', 'id'], ['Title', 'string']) }, records: Array.from({ length: docs }, (_, i) => ({ Id: docId(i + 1), Title: `Doc ${i + 1}` })) });
+    o.add({
+      describe: { name: 'ContentDocumentLink', label: 'Link', custom: false, queryable: true, fields: fields(['Id', 'id'], ['ContentDocumentId', 'reference'], ['LinkedEntityId', 'reference'], ['ShareType', 'picklist']) },
+      records: Array.from({ length: docs }, (_, i) => [1, 2].map((k) => ({ Id: `06A${String(i * 10 + k).padStart(15, '0')}`, ContentDocumentId: docId(i + 1), LinkedEntityId: k === 1 ? '001000000000000001' : '005000000000000001', ShareType: 'V' }))).flat(),
+      requireFilterOn: 'ContentDocumentId',
+      bulkUnsupported: true,
+    });
+    return o;
+  }
+
+  it('is exported as an object, in batches of documents, by every writer', async () => {
+    for (const writer of ['sqlite', 'duckdb', 'csv-zip'] as const) {
+      const o = withLinks();
+      const r = await runExport(cfg({ preset: 'none', objects: ['ContentDocumentLink'], writer, outDir: path.join(dir, writer) }), deps(o));
+      expect(r.status).toBe('complete');
+      const m = r.manifest.objects.find((x) => x.name === 'ContentDocumentLink');
+      expect(m).toMatchObject({ api: 'driven', exported: 10, expected: null, status: 'done' });
+      expect(m?.countNote).toMatch(/can't be counted/);
+      expect(o.jobCreates()).toBe(0);
+      const out = r.outputs[0] as string;
+      const rows =
+        writer === 'sqlite' ? readSqliteTable(out, 'ContentDocumentLink').rows : writer === 'duckdb' ? (await readDuckTable(out, 'ContentDocumentLink')).rows : (await readCsvZipTable(out, 'ContentDocumentLink')).rows;
+      expect(rows).toHaveLength(10);
+    }
+  });
+
+  it('pauses between batches and resumes after the last finished document', async () => {
+    const o = withLinks(5);
+    const ac = new AbortController();
+    // Batches of 2 documents: pause after the first batch has been written.
+    const small = { ...deps(o), tuning: { restPageSize: 2, bulkMaxRecords: 3, sleep: async () => {} } };
+    const REG = (await import('../discovery/classify.js')).REGISTRY;
+    const orig = REG.drivenBy['ContentDocumentLink'];
+    REG.drivenBy['ContentDocumentLink'] = { keyObject: 'ContentDocument', field: 'ContentDocumentId', batch: 2 };
+    try {
+      const first = await runExport(cfg({ preset: 'none', objects: ['ContentDocumentLink'] }), {
+        ...small,
+        signal: ac.signal,
+        onEvent: (e) => {
+          if (e.type === 'progress' && e.object === 'ContentDocumentLink' && e.rows >= 4) ac.abort();
+        },
+      });
+      expect(first.status).toBe('paused');
+      const linkQueries = () => o.transport.requests.filter((q) => decodeURIComponent(q.path).includes('FROM ContentDocumentLink')).length;
+      const before = linkQueries();
+      const second = await runExport(cfg({ preset: 'none', objects: ['ContentDocumentLink'] }), deps(o));
+      expect(second.status).toBe('complete');
+      expect(second.manifest.run.resumed).toBe(true);
+      // Documents 1–2 were done; the rest take two more batches.
+      expect(linkQueries() - before).toBe(2);
+      const rows = readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'ContentDocumentLink').rows;
+      expect(rows).toHaveLength(10);
+      expect(new Set(rows.map((x) => x['Id'])).size).toBe(10);
+    } finally {
+      if (orig) REG.drivenBy['ContentDocumentLink'] = orig;
+    }
+  });
+});
 
 describe('resume and re-run', () => {
   it('retries a failed object once in the same run, continuing after its last good page', async () => {

@@ -66,11 +66,15 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     'include-deleted': Flags.boolean({ summary: 'Include deleted/archived records.' }),
     'text-columns': Flags.boolean({ summary: 'Store every column as text instead of typed columns.' }),
     files: Flags.boolean({ allowNo: true, summary: 'Download Files, Notes and Attachments (default on).' }),
+    'files-scope': Flags.string({
+      options: ['all', 'linked'],
+      summary: 'Which files to download: every file in the org (default), or only those attached to records this export includes.',
+    }),
     fresh: Flags.boolean({ summary: 'Ignore an interrupted or partial run in the output folder and start over.' }),
     resume: Flags.directory({
       exists: true,
       summary: 'Continue the export in this output folder, with the settings it started with.',
-      exclusive: ['profile', 'preset', 'objects', 'exclude', 'history', 'writer', 'output-dir', 'base-name', 'encrypt', 'include-deleted', 'text-columns', 'files', 'prune'],
+      exclusive: ['profile', 'preset', 'objects', 'exclude', 'history', 'writer', 'output-dir', 'base-name', 'encrypt', 'include-deleted', 'text-columns', 'files', 'files-scope', 'prune'],
     }),
     prune: Flags.boolean({ summary: 'Drop tables and downloaded files left from earlier runs for objects no longer selected (database outputs).' }),
     verbose: Flags.boolean({ summary: 'Show every object start and page, and the run log from info up (default: warnings and errors).' }),
@@ -115,6 +119,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
       'include-deleted'?: boolean;
       'text-columns'?: boolean;
       files?: boolean;
+      'files-scope'?: 'all' | 'linked';
       fresh?: boolean;
       verbose?: boolean;
       prune?: boolean;
@@ -133,6 +138,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     if (f.prune) profile.prune = true;
     if (f.files !== undefined) profile.files = { ...(profile.files ?? { enabled: true }), enabled: f.files };
     profile.files ??= { enabled: true };
+    if (f['files-scope'] !== undefined) profile.files = { ...profile.files, scope: f['files-scope'] };
     parseProfile(profile);
 
     let org = f['target-org'];
@@ -267,7 +273,11 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     if (m.files) {
       this.log(
         `\nFiles: ${m.files.downloaded}/${m.files.count} downloaded (${(m.files.totalBytes / 1_048_576).toFixed(1)} MB), ` +
-          `${m.files.failed} failed, checksum matches ${m.files.checksumMatches}, mismatches ${m.files.checksumMismatches}.`,
+          `${m.files.failed} failed, checksum matches ${m.files.checksumMatches}, mismatches ${m.files.checksumMismatches}.` +
+          (m.files.scope === 'linked'
+            ? `\nLinked scope: ${m.files.relevant ?? 0} of ${m.files.candidates ?? 0} file(s) are attached to exported records.` +
+              (m.files.ignoredOwnerOnly ? ` ${m.files.ignoredOwnerOnly} linked only to exported users, groups or libraries were skipped.` : '')
+            : ''),
       );
     }
     if (m.pruned?.length || m.prunedFiles) {

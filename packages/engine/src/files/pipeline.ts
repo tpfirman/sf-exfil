@@ -18,6 +18,10 @@ import { downloadBlob } from './download.js';
 import { insideDir, safeFileName, withExtension } from './naming.js';
 import { isSalesforceId } from '../util/sf-id.js';
 import { NOOP_LOGGER } from '../log/logger.js';
+import { REGISTRY } from '../discovery/classify.js';
+import { readDriven } from '../query/driven.js';
+import { describeGlobal } from '../discovery/describe.js';
+import { FILE_TABLES, FILES_LAYOUT } from '../writers/file-views.js';
 
 export type FileItem = {
   id: string;
@@ -85,10 +89,23 @@ function attachmentAllowed(name: string, cfg: FilesConfig): boolean {
 /** Rows whose IDs don't look like Salesforce IDs; never downloaded, because IDs become folder names. */
 type Rejected = { count: number };
 
-async function* listContentVersions(conn: SafeConnection, cfg: FilesConfig, rejected: Rejected, signal?: AbortSignal): AsyncGenerator<FileItem> {
-  const where = contentVersionFilter(cfg);
-  for await (const item of readRestKeyset(conn, { object: 'ContentVersion', fields: CV_FIELDS, ...(where ? { where } : {}), signal })) {
-    for (const r of item.batch.rows) {
+/** Pages of ContentVersion rows: all of them, or (linked scope) those of the given documents, 200 at a time. */
+async function* contentVersionPages(conn: SafeConnection, cfg: FilesConfig, docIds: string[] | undefined, signal?: AbortSignal): AsyncGenerator<Cell[][]> {
+  const filter = contentVersionFilter(cfg);
+  if (!docIds) {
+    for await (const item of readRestKeyset(conn, { object: 'ContentVersion', fields: CV_FIELDS, ...(filter ? { where: filter } : {}), signal })) yield item.batch.rows;
+    return;
+  }
+  const ids = [...new Set(docIds)].sort();
+  for (let i = 0; i < ids.length; i += LINK_BATCH) {
+    const where = [`ContentDocumentId IN (${ids.slice(i, i + LINK_BATCH).map(soqlString).join(', ')})`, filter ? `(${filter})` : undefined].filter(Boolean).join(' AND ');
+    for await (const item of readRestKeyset(conn, { object: 'ContentVersion', fields: CV_FIELDS, where, signal })) yield item.batch.rows;
+  }
+}
+
+async function* listContentVersions(conn: SafeConnection, cfg: FilesConfig, rejected: Rejected, docIds: string[] | undefined, signal?: AbortSignal): AsyncGenerator<FileItem> {
+  for await (const rows of contentVersionPages(conn, cfg, docIds, signal)) {
+    for (const r of rows) {
       const [id, docId, title, pathOnClient, ext, fileType, size, checksum] = r;
       if (!isSalesforceId(id) || !isSalesforceId(docId)) {
         rejected.count++;
@@ -112,7 +129,13 @@ async function* listContentVersions(conn: SafeConnection, cfg: FilesConfig, reje
   }
 }
 
-async function* listAttachments(conn: SafeConnection, cfg: FilesConfig, rejected: Rejected, signal?: AbortSignal): AsyncGenerator<FileItem> {
+async function* listAttachments(
+  conn: SafeConnection,
+  cfg: FilesConfig,
+  rejected: Rejected,
+  keep: (parentId: string) => boolean,
+  signal?: AbortSignal,
+): AsyncGenerator<FileItem> {
   const where = cfg.maxSizeBytes !== undefined ? `BodyLength <= ${Math.trunc(cfg.maxSizeBytes)}` : undefined;
   for await (const item of readRestKeyset(conn, { object: 'Attachment', fields: ATT_FIELDS, ...(where ? { where } : {}), signal })) {
     for (const r of item.batch.rows) {
@@ -121,7 +144,7 @@ async function* listAttachments(conn: SafeConnection, cfg: FilesConfig, rejected
         rejected.count++;
         continue;
       }
-      if (!attachmentAllowed(name ?? '', cfg)) continue;
+      if (!attachmentAllowed(name ?? '', cfg) || !keep(parentId)) continue;
       yield {
         id,
         object: 'Attachment',
@@ -137,20 +160,83 @@ async function* listAttachments(conn: SafeConnection, cfg: FilesConfig, rejected
   }
 }
 
-/** Query ContentDocumentLink for the given documents, 200 ids per query (ContentDocumentLink requires a filter). */
+const LINK_FIELDS = [f('Id', 'id'), f('ContentDocumentId', 'reference'), f('LinkedEntityId', 'reference'), f('ShareType', 'picklist'), f('Visibility', 'picklist')];
+const LINK_BATCH = 200;
+
+function linkDrivenBy() {
+  return REGISTRY.drivenBy['ContentDocumentLink'] ?? { keyObject: 'ContentDocument', field: 'ContentDocumentId', batch: LINK_BATCH };
+}
+
+/** ContentDocumentLink rows for the given documents, read in batches of their IDs (the same reader as the object export). */
 export async function fetchLinks(conn: SafeConnection, docIds: string[], signal?: AbortSignal): Promise<Cell[][]> {
   const rows: Cell[][] = [];
-  const unique = [...new Set(docIds)];
-  for (let i = 0; i < unique.length; i += 200) {
-    const chunk = unique.slice(i, i + 200);
-    const soql = `SELECT Id, ContentDocumentId, LinkedEntityId, ShareType, Visibility FROM ContentDocumentLink WHERE ContentDocumentId IN (${chunk.map(soqlString).join(', ')})`;
-    const recs = await restQueryAll<Record<string, string | null>>(conn, soql, { signal });
-    for (const r of recs) rows.push([r['Id'] ?? null, r['ContentDocumentId'] ?? null, r['LinkedEntityId'] ?? null, r['ShareType'] ?? null, r['Visibility'] ?? null]);
+  for await (const item of readDriven(conn, { object: 'ContentDocumentLink', fields: LINK_FIELDS, drivenBy: linkDrivenBy(), keyIds: docIds, ...(signal ? { signal } : {}) })) {
+    rows.push(...item.batch.rows);
   }
   return rows;
 }
 
-async function canQueryAllFiles(conn: SafeConnection, signal?: AbortSignal): Promise<boolean | undefined> {
+/** Objects whose links don't make a file relevant on their own: every file has an owner and most sit in a library. */
+export const DEFAULT_LINKED_IGNORE = ['User', 'Group', 'ContentWorkspace', 'CollaborationGroup'];
+/** Their standard key prefixes, used when describeGlobal doesn't report one. */
+const KNOWN_PREFIXES: Record<string, string> = { User: '005', Group: '00G', ContentWorkspace: '058', CollaborationGroup: '0F9' };
+
+export type LinkedSelection = {
+  /** Documents with a link to an exported record that isn't of an ignored object. */
+  docIds: string[];
+  /** The links of those documents, for `_file_links`. */
+  links: Cell[][];
+  /** Documents seen (with at least one link visible to the user). */
+  candidates: number;
+  /** Documents whose only links to exported records are to ignored objects (owners, libraries). */
+  ignoredOwnerOnly: number;
+};
+
+/**
+ * Linked scope: read every ContentDocumentLink once, in batches of ContentDocument IDs, and keep
+ * the documents linked to a record this run exported. Rows are kept only for those documents.
+ */
+export async function selectLinkedDocuments(
+  conn: SafeConnection,
+  wasExported: (id: string) => boolean,
+  ignore: string[],
+  signal?: AbortSignal,
+): Promise<LinkedSelection> {
+  const prefixes = new Set<string>();
+  const wanted = new Set(ignore);
+  for (const g of await describeGlobal(conn, signal)) if (wanted.has(g.name) && g.keyPrefix) prefixes.add(g.keyPrefix);
+  for (const name of ignore) if (KNOWN_PREFIXES[name]) prefixes.add(KNOWN_PREFIXES[name]);
+
+  const out: LinkedSelection = { docIds: [], links: [], candidates: 0, ignoredOwnerOnly: 0 };
+  for await (const item of readDriven(conn, { object: 'ContentDocumentLink', fields: LINK_FIELDS, drivenBy: linkDrivenBy(), ...(signal ? { signal } : {}) })) {
+    const byDoc = new Map<string, Cell[][]>();
+    for (const r of item.batch.rows) {
+      const doc = r[1];
+      if (!doc) continue;
+      const list = byDoc.get(doc) ?? [];
+      list.push(r);
+      byDoc.set(doc, list);
+    }
+    for (const [doc, rows] of byDoc) {
+      out.candidates++;
+      let relevant = false;
+      let ignoredHit = false;
+      for (const r of rows) {
+        const target = r[2];
+        if (!target || !wasExported(target)) continue;
+        if (prefixes.has(target.slice(0, 3))) ignoredHit = true;
+        else relevant = true;
+      }
+      if (relevant) {
+        out.docIds.push(doc);
+        out.links.push(...rows);
+      } else if (ignoredHit) out.ignoredOwnerOnly++;
+    }
+  }
+  return out;
+}
+
+export async function canQueryAllFiles(conn: SafeConnection, signal?: AbortSignal): Promise<boolean | undefined> {
   try {
     const r = await restQueryAll<{ PermissionsQueryAllFiles?: boolean }>(conn, 'SELECT PermissionsQueryAllFiles FROM UserPermissionAccess', { signal });
     return r[0]?.PermissionsQueryAllFiles === true;
@@ -180,8 +266,29 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
 
     const items: FileItem[] = [];
     const rejected: Rejected = { count: 0 };
-    for await (const it of listContentVersions(conn, fcfg, rejected, signal)) items.push(it);
-    if (fcfg.attachments !== false) for await (const it of listAttachments(conn, fcfg, rejected, signal)) items.push(it);
+    const linked = fcfg.scope === 'linked';
+    let selection: LinkedSelection | undefined;
+    let attachmentsSeen = 0;
+    if (linked) {
+      if (journal.exportedIdCount() === 0) {
+        emit({ type: 'warning', message: 'No record IDs were recorded for this run, so the "linked" files scope finds no files.' });
+      }
+      selection = await selectLinkedDocuments(conn, (id) => journal.wasExported(id), fcfg.linkedIgnore ?? DEFAULT_LINKED_IGNORE, signal);
+      log.info(
+        `Linked scope: ${selection.docIds.length} of ${selection.candidates} document(s) are attached to exported records` +
+          (selection.ignoredOwnerOnly ? ` (${selection.ignoredOwnerOnly} linked only to users, groups or libraries).` : '.'),
+      );
+    }
+    if (!selection || selection.docIds.length > 0) {
+      for await (const it of listContentVersions(conn, fcfg, rejected, selection?.docIds, signal)) items.push(it);
+    }
+    if (fcfg.attachments !== false) {
+      const keep = (parentId: string) => {
+        attachmentsSeen++;
+        return !linked || journal.wasExported(parentId);
+      };
+      for await (const it of listAttachments(conn, fcfg, rejected, keep, signal)) items.push(it);
+    }
     if (rejected.count > 0) {
       emit({
         type: 'warning',
@@ -212,6 +319,16 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
       checksumMatches: 0,
       checksumMismatches: 0,
       failures: [],
+      layout: FILES_LAYOUT,
+      tables: FILE_TABLES,
+      scope: linked ? 'linked' : 'all',
+      ...(selection
+        ? {
+            candidates: selection.candidates + attachmentsSeen,
+            relevant: selection.docIds.length + items.filter((i) => i.object === 'Attachment').length,
+            ignoredOwnerOnly: selection.ignoredOwnerOnly,
+          }
+        : {}),
     };
     let done = 0;
     const report = () => emit({ type: 'files', done, total: items.length, failed: manifest.failed });
@@ -289,15 +406,16 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
     }
     await writer.writeMetaTable(
       '_files',
-      ['record_id', 'object', 'content_document_id', 'parent_id', 'title', 'file_type', 'size', 'local_path', 'sha256', 'sf_md5', 'checksum_ok', 'status', 'error'],
+      FILE_TABLES._files,
       fileRows,
     );
     const docIds = items.filter((i) => i.object === 'ContentVersion').map((i) => i.groupId);
+    const listed = new Set(docIds);
     if (!paused && docIds.length > 0) {
       await writer.writeMetaTable(
         '_file_links',
-        ['id', 'content_document_id', 'linked_entity_id', 'share_type', 'visibility'],
-        await fetchLinks(conn, docIds, signal),
+        FILE_TABLES._file_links,
+        selection ? selection.links.filter((r) => r[1] && listed.has(r[1])) : await fetchLinks(conn, docIds, signal),
       );
     }
     if (manifest.checksumMismatches > 0) {

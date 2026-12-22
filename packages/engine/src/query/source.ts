@@ -9,7 +9,9 @@ export type RecordBatch = { columns: string[]; rows: Cell[][] };
 export type Checkpoint =
   /** `unordered`: the object can't be sorted by Id, so there is no resumable position (restart it). */
   | { kind: 'rest'; lastId: string; unordered?: true }
-  | { kind: 'bulk'; jobId: string; /** Locator of the NEXT page; null when finished. */ nextLocator: string | null };
+  | { kind: 'bulk'; jobId: string; /** Locator of the NEXT page; null when finished. */ nextLocator: string | null }
+  /** A driven object (ContentDocumentLink): every key Id up to `lastKeyId` has been read. */
+  | { kind: 'driven'; lastKeyId: string };
 
 export type SourceItem = { batch: RecordBatch; checkpoint: Checkpoint; done: boolean };
 

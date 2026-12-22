@@ -92,6 +92,7 @@ Other `sf exfil run` options:
 - `--include-deleted`: include deleted and archived records.
 - `--text-columns`: store every column as text instead of typed columns.
 - `--no-files`: skip Files, Notes and Attachments.
+- `--files-scope linked`: download only files attached to records this export includes (see below). The default, `all`, downloads every file in the org.
 - `--fresh`: start over instead of continuing an interrupted or partial run in the output folder.
 - `--resume <folder>`: continue the export in that folder with the settings it started with (see below).
 - `--prune`: drop tables and downloaded files left from earlier runs for objects you no longer select (DuckDB and SQLite).
@@ -140,10 +141,10 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
   - `_manifest`: each run's manifest
   - `_relationships`: lookup field → parent object
   - `_fields`: the fields that were exported or skipped, and why
-  - `_files` and `_file_links`: when files are included
+  - `_files`, `_file_links` and the view `_file_records`: when files are included (see below)
 - **CSV zip**: a dated snapshot (`<alias>-<date>.zip`) with one CSV per object plus the same metadata tables, `manifest.json` and `files/`.
   - Cells that a spreadsheet would run as a formula (text starting with `=`, `+`, `-`, `@`, a tab or a carriage return, but not plain numbers) get a leading `'`, so opening the CSV in Excel, LibreOffice or Google Sheets can't run data from the org. Use DuckDB or SQLite if you need the exact values.
-- **Files**: `files/<ContentDocumentId>/<VersionId>_<name>`, with Notes saved as `.html` and Attachments under `files/Attachment/<ParentId>/`. The MD5 is checked against Salesforce's checksum, and a SHA-256 is recorded too.
+- **Files**: saved as files beside the database, never as blobs inside it (see "Files and how they link to records").
 - **Manifest**: `<alias>.manifest.json` beside the output (unencrypted runs) lists expected and exported counts per object, the queries used, skipped fields, warnings and the API calls used.
 - **Encryption** (`--encrypt`): the password must be at least 12 characters; a passphrase of several words is best. It is never stored.
   - CSV zip: AES-256 zip (WinZip AE-2). The names inside the zip (object names, file names) stay readable without the password, and the format derives its key with only 1,000 rounds of PBKDF2-SHA1, so short passwords are quick to guess. For sensitive data, prefer SQLite.
@@ -152,6 +153,34 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
   - Downloaded files: an AES-256 `<name>-files.zip` alongside the database (the same zip limits apply: file names are readable)
   - Pre-release note: outputs encrypted earlier with a password shorter than 12 characters can't be updated in place; write to a new file name or folder.
   - **While a run is in progress**, CSV parts and downloaded files are unencrypted in the output folder. They are private to you and deleted when the run finishes, but deleted files can be recovered from the disk. For sensitive data, use an output folder on an encrypted disk.
+
+### Files and how they link to records
+
+Files, Notes and classic Attachments are saved as ordinary files under `files/` in the output folder. For an encrypted export they are inside `<name>-files.zip` instead (and inside the zip for a CSV export).
+
+```
+files/<ContentDocumentId>/<ContentVersionId>_<name>    Salesforce Files and Notes (Notes as .html)
+files/Attachment/<ParentId>/<AttachmentId>_<name>      classic Attachments
+```
+
+| Table | One row per | Main columns |
+|---|---|---|
+| `_files` | downloaded file | `record_id` (ContentVersion or Attachment Id), `object`, `content_document_id`, `parent_id` (Attachments), `title`, `file_type`, `size`, `local_path` (relative to the output folder), `sha256`, `sf_md5`, `checksum_ok`, `status`, `error` |
+| `_file_links` | ContentDocumentLink | `content_document_id`, `linked_entity_id`, `share_type`, `visibility` |
+| `_file_records` (view, DuckDB and SQLite) | record and file pair | `record_id`, `file_id`, `object`, `title`, `file_type`, `size`, `local_path`, `sha256`, `checksum_ok`, `status` |
+
+`_file_records` combines both kinds: a File shared with three records gives three rows, and an Attachment gives one row for its parent. The files of one Account:
+
+```sql
+SELECT title, local_path FROM _file_records WHERE record_id = '001000000000000AAA';
+```
+
+A CSV export has no views. `README-files.txt` in the zip describes the same join: `_file_links.content_document_id` to `_files.content_document_id`, plus the `_files` rows whose `parent_id` is the record.
+
+- Every download's MD5 is checked against Salesforce's checksum (`checksum_ok`), and a SHA-256 is recorded too.
+- Loading into a data warehouse: copy the `files/` tree to object storage and turn `local_path` into a URL by adding your storage prefix.
+- `ContentDocumentLink` can also be exported as an object (it is in "business" data). Salesforce only allows it to be queried by document, so sf-exfil reads it in batches of 200 ContentDocument IDs, and its row count can't be checked against a `COUNT()`.
+- **Only files attached to exported records** (`--files-scope linked`, or "Which files" in the UI's Options): sf-exfil remembers the IDs of the records it exported, reads every ContentDocumentLink once, and downloads only documents linked to one of those records. A link to a user (every file's owner), a group or a library doesn't count, so a file only in someone's private library is skipped (`files.ignoredOwnerOnly` in the manifest). Attachments are kept when their parent record was exported. Remembering the IDs takes about 40 bytes per record in `.sf-exfil/` while the run lasts. The profile setting `files.linkedIgnore` changes which objects' links don't count.
 
 ### Logs
 

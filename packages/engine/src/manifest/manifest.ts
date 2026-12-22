@@ -6,7 +6,7 @@ import type { RunConfig } from '../runner/config.js';
 export type ObjectManifest = {
   name: string;
   status: 'done' | 'failed' | 'paused' | 'pending';
-  api?: 'rest' | 'bulk';
+  api?: 'rest' | 'bulk' | 'driven';
   apiReason?: string;
   soql?: string;
   /** Exact COUNT() at the start of the object's export (null if it could not be counted). */
@@ -30,6 +30,17 @@ export type FilesManifest = {
   checksumMatches: number;
   checksumMismatches: number;
   failures: Array<{ id: string; error: string }>;
+  /** Where the binaries are, relative to the output folder (inside `<base>-files.zip` when encrypted). */
+  layout?: string;
+  /** The file metadata tables and views, with their columns. */
+  tables?: Record<string, string[]>;
+  /** Which files were listed: every file in the org, or only those attached to exported records. */
+  scope?: 'all' | 'linked';
+  /** Linked scope: documents and attachments looked at, and those attached to exported records. */
+  candidates?: number;
+  relevant?: number;
+  /** Linked scope: documents whose only links to exported records are to users, groups or libraries. */
+  ignoredOwnerOnly?: number;
 };
 
 export type Manifest = {

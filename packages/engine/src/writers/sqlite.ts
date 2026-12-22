@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { FILE_RECORDS_VIEW, fileRecordsViewSql } from './file-views.js';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { makePrivate, PRIVATE_DIR } from '../util/private-fs.js';
@@ -139,6 +140,7 @@ export class SqliteWriter implements Writer {
   public async writeMetaTable(name: MetaTable, columns: string[], rows: Cell[][]): Promise<void> {
     const db = this.#conn;
     db.transaction(() => {
+      db.exec(`DROP VIEW IF EXISTS "${FILE_RECORDS_VIEW}"`);
       db.exec(`DROP TABLE IF EXISTS ${quoteIdent(name)}`);
       db.exec(`CREATE TABLE ${quoteIdent(name)} (${columns.map((c) => `${quoteIdent(c)} TEXT`).join(', ')})`);
       const ins = db.prepare(`INSERT INTO ${quoteIdent(name)} VALUES (${columns.map(() => '?').join(', ')})`);
@@ -219,6 +221,8 @@ export class SqliteWriter implements Writer {
       r.runId, r.startedAt, r.finishedAt, r.status, r.orgId, r.username, r.toolVersion, r.objects, r.rows,
     );
     db.prepare(`INSERT OR REPLACE INTO "_manifest" VALUES (?, ?)`).run(r.runId, JSON.stringify(input.manifest));
+    db.exec(`DROP VIEW IF EXISTS "${FILE_RECORDS_VIEW}"`);
+    if (this.#tableExists('_files')) db.exec(fileRecordsViewSql(this.#tableExists('_file_links')));
     db.pragma('wal_checkpoint(TRUNCATE)');
     // WAL speeds up the export, but a finished backup should be one self-contained file: in WAL mode
     // every later reader would create -wal/-shm side files next to it.
