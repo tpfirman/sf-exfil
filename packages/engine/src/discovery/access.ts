@@ -3,6 +3,8 @@ import type { ObjectPlan } from '../planner/plan.js';
 import type { SafeConnection } from '../safe/safe-connection.js';
 
 const BATCH = 25;
+/** A well-formed ID that no record has. */
+const PLACEHOLDER_ID = '000000000000000AAA';
 
 export type AccessFailure = { object: string; errorCode: string; message: string };
 
@@ -19,8 +21,11 @@ export type AccessCheck = {
  * object access, field-level security and unsupported fields all show up before a run. A query
  * too long for a REST URL (Bulk-only) is probed with `COUNT()` and the same filter instead.
  */
-export function probeSoql(plan: Pick<ObjectPlan, 'object' | 'fields' | 'where'>): string {
-  const where = plan.where ? ` WHERE ${plan.where}` : '';
+export function probeSoql(plan: Pick<ObjectPlan, 'object' | 'fields' | 'where' | 'drivenBy'>): string {
+  // A driven object (ContentDocumentLink) can't be queried without a key filter. A placeholder
+  // ID matches nothing but still checks object and field access.
+  const filter = plan.drivenBy ? `${plan.drivenBy.field} = '${PLACEHOLDER_ID}'` : plan.where;
+  const where = filter ? ` WHERE ${filter}` : '';
   const full = `SELECT ${plan.fields.map((f) => f.name).join(', ')} FROM ${plan.object}${where} LIMIT 1`;
   return encodeURIComponent(full).length <= REST_SOQL_MAX ? full : `SELECT COUNT() FROM ${plan.object}${where}`;
 }

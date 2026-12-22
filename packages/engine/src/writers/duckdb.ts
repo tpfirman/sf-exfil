@@ -1,4 +1,5 @@
 import { mkdir, rm } from 'node:fs/promises';
+import { FILE_RECORDS_VIEW, fileRecordsViewSql } from './file-views.js';
 import path from 'node:path';
 import { makePrivate, PRIVATE_DIR } from '../util/private-fs.js';
 import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
@@ -171,6 +172,7 @@ export class DuckDbWriter implements Writer {
 
   public async writeMetaTable(name: MetaTable, columns: string[], rows: Cell[][]): Promise<void> {
     const c = this.#main;
+    await c.run(`DROP VIEW IF EXISTS "${FILE_RECORDS_VIEW}"`);
     await c.run(`CREATE OR REPLACE TABLE ${quoteIdent(name)} (${columns.map((n) => `${quoteIdent(n)} VARCHAR`).join(', ')})`);
     const appender = await c.createAppender(name, 'main', CATALOG);
     try {
@@ -282,6 +284,9 @@ export class DuckDbWriter implements Writer {
     m.bindVarchar(1, r.runId);
     m.bindVarchar(2, JSON.stringify(input.manifest));
     await m.run();
+    const tables = await this.#tables();
+    await c.run(`DROP VIEW IF EXISTS "${FILE_RECORDS_VIEW}"`);
+    if (tables.includes('_files')) await c.run(fileRecordsViewSql(tables.includes('_file_links')));
     await c.run('CHECKPOINT');
     await this.dispose();
     await makePrivate(`${this.outputPath}.wal`);

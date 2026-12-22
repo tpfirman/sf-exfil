@@ -6,7 +6,7 @@ import type { RunConfig } from '../runner/config.js';
 export type ObjectManifest = {
   name: string;
   status: 'done' | 'failed' | 'paused' | 'pending';
-  api?: 'rest' | 'bulk';
+  api?: 'rest' | 'bulk' | 'driven';
   apiReason?: string;
   soql?: string;
   /** Exact COUNT() at the start of the object's export (null if it could not be counted). */
@@ -16,6 +16,10 @@ export type ObjectManifest = {
   delta?: number;
   /** Why expected and exported may differ for this object, when Salesforce's COUNT() is known to over-count. */
   countNote?: string;
+  /** The date field the "modified since" cut-off filtered on. */
+  cutoffField?: string;
+  /** Why the cut-off didn't apply (no date field: exported in full). */
+  cutoffNote?: string;
   fieldsExported?: number;
   fieldsSkipped?: SkippedField[];
   error?: string;
@@ -30,6 +34,17 @@ export type FilesManifest = {
   checksumMatches: number;
   checksumMismatches: number;
   failures: Array<{ id: string; error: string }>;
+  /** Where the binaries are, relative to the output folder (inside `<base>-files.zip` when encrypted). */
+  layout?: string;
+  /** The file metadata tables and views, with their columns. */
+  tables?: Record<string, string[]>;
+  /** Which files were listed: every file in the org, or only those attached to exported records. */
+  scope?: 'all' | 'linked';
+  /** Linked scope: documents and attachments looked at, and those attached to exported records. */
+  candidates?: number;
+  relevant?: number;
+  /** Linked scope: documents whose only links to exported records are to users, groups or libraries. */
+  ignoredOwnerOnly?: number;
 };
 
 export type Manifest = {
@@ -57,6 +72,8 @@ export type Manifest = {
   apiCallsUsed: number;
   objects: ObjectManifest[];
   notExported: Array<{ name: string; reason: string }>;
+  /** Only records modified on or after `at` were exported; `value` is the setting as given (`2024-01-01`, `365d`). Expected counts are filtered too. */
+  cutoff?: { value: string; at: string; source: 'fixed' | 'relative' };
   files?: FilesManifest;
   /** Tables dropped because their objects are no longer selected (`prune`). */
   pruned?: string[];

@@ -59,6 +59,7 @@ export function ReviewStep(props: {
   const records = plan?.objects.reduce((s, o) => s + (o.estimatedRecords ?? 0), 0) ?? 0;
   const bulk = plan?.objects.filter((o) => o.api === 'bulk').length ?? 0;
   const pct = plan?.budget.pctOfRemaining;
+  const fullCount = plan?.cutoff ? plan.objects.filter((o) => o.cutoffNote).length : 0;
   const nav = (
     <div className="actions">
       <Button kind="ghost" onClick={props.onBack} disabled={props.starting}>
@@ -93,7 +94,7 @@ export function ReviewStep(props: {
               value={fmt(plan.budget.apiCalls)}
               sub={pct !== undefined ? `${pct < 1 ? '<1' : Math.round(pct)}% of today's remaining` : undefined}
             />
-            <Stat label="Files" value={profile.files?.enabled ? 'yes' : 'no'} sub={profile.files?.enabled ? 'counted when listed' : undefined} />
+            <Stat label="Files" value={profile.files?.enabled ? 'yes' : 'no'} sub={profile.files?.enabled ? (profile.files.scope === 'linked' ? 'attached to exported records; counted when listed' : 'all in the org; counted when listed') : undefined} />
           </div>
 
           <div className="card">
@@ -114,6 +115,25 @@ export function ReviewStep(props: {
                 <dt>Encrypted</dt>
                 <dd>{plan.config.encrypt ? 'yes' : 'no'}</dd>
               </div>
+              <div>
+                <dt>Records</dt>
+                <dd>
+                  {plan.cutoff
+                    ? `Modified since ${plan.cutoff.at.slice(0, 10)}${plan.cutoff.source === 'relative' ? ` (the last ${describePeriod(plan.cutoff.value)})` : ''}`
+                    : 'All records'}
+                  {fullCount > 0 ? <span className="field-hint"> · {fullCount} object(s) that can't be filtered by date are exported in full</span> : null}
+                </dd>
+              </div>
+              {plan.config.history && plan.config.history !== 'preset' ? (
+                <div>
+                  <dt>Field history</dt>
+                  <dd>
+                    {plan.config.history === 'none'
+                      ? 'none'
+                      : `only for the selected objects (${fmt(plan.objects.filter((o) => /History$/.test(o.name)).length)} history objects)`}
+                  </dd>
+                </div>
+              ) : null}
             </dl>
           </div>
 
@@ -312,4 +332,13 @@ function AccessCard(props: { access: AccessResult | null; error: string | null; 
       </div>
     </Alert>
   );
+}
+
+/** "365d" → "365 days". */
+function describePeriod(v: string): string {
+  const m = /^(\d+)([dmy])$/.exec(v);
+  if (!m) return v;
+  const n = Number(m[1]);
+  const unit = m[2] === 'd' ? 'day' : m[2] === 'm' ? 'month' : 'year';
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
 }

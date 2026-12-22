@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createApi, parseBlock } from './api.js';
-import { MIN_PASSWORD_LENGTH as ENGINE_MIN } from '@sf-exfil/engine';
+import { applyHistoryRule as engineHistoryRule, MIN_PASSWORD_LENGTH as ENGINE_MIN } from '@sf-exfil/engine';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from './components/DestinationStep.js';
 import { EMPTY_PROGRESS, MAX_LOG_LINES, reduceEvent, reduceEventAt, sinceActivity, summarise } from './progress.js';
-import { presetNames, profileSelection, selectionFromProfile } from './selection.js';
+import { applyHistoryRule, presetNames, profileSelection, selectionFromProfile } from './selection.js';
 import { bootSession, SESSION_KEY } from './session.js';
 import type { OrgObject, StreamEvent } from './types.js';
-import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, parseTypes, toProfile } from './wizard.js';
+import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, modifiedSinceValue, parseTypes, toProfile } from './wizard.js';
 
 const obj = (name: string, over: Partial<OrgObject> = {}): OrgObject => ({
   name,
@@ -25,6 +25,30 @@ const OBJECTS: OrgObject[] = [
   obj('AccountShare', { category: 'system', businessDefault: false }),
   obj('UserRecordAccess', { category: 'unsupported', businessDefault: false, exportable: false }),
 ];
+
+const WITH_HISTORY: OrgObject[] = [
+  ...OBJECTS,
+  obj('AccountHistory', { category: 'history', historyOf: ['Account'] }),
+  obj('Invoice__History', { category: 'history', historyOf: ['Invoice__c'] }),
+  obj('OrphanHistory', { category: 'history' }),
+];
+
+describe('field history rule', () => {
+  it.each([
+    ['preset', ['Account', 'Invoice__History']],
+    ['selected', ['Account', 'Invoice__History', 'OrphanHistory']],
+    ['selected', ['Contact']],
+    ['none', ['Account', 'AccountHistory']],
+  ] as const)('matches the engine for %s on %j', (rule, sel) => {
+    expect([...applyHistoryRule(WITH_HISTORY, sel, rule)].sort()).toEqual([...engineHistoryRule(WITH_HISTORY, sel, rule)].sort());
+  });
+
+  it('applies the rule when reading a profile, and leaves history objects out of the saved one', () => {
+    const sel = selectionFromProfile(WITH_HISTORY, { preset: 'business', history: 'selected', exclude: ['Invoice__c'] });
+    expect([...sel].sort()).toEqual(['Account', 'AccountHistory', 'Contact']);
+    expect(profileSelection(WITH_HISTORY, sel, 'selected')).toEqual({ preset: 'business', exclude: ['Invoice__c'], history: 'selected' });
+  });
+});
 
 describe('selection', () => {
   it('applies presets the way the engine does', () => {
@@ -86,6 +110,28 @@ describe('wizard ⇄ profile', () => {
     expect(p.logging).toEqual({ level: 'debug' });
     expect(fromProfile(p).options.logLevel).toBe('debug');
     expect(fromProfile({}).options.logLevel).toBe('info');
+  });
+
+  it('saves "modified since" as a date or a period, and only when complete', () => {
+    const sel = new Set(['Account']);
+    const with_ = (modified: typeof DEFAULT_OPTIONS.modified) => toProfile('dev', OBJECTS, sel, { ...DEFAULT_OPTIONS, modified }, DEFAULT_DESTINATION);
+    expect(with_(DEFAULT_OPTIONS.modified).modifiedSince).toBeUndefined();
+    expect(with_({ ...DEFAULT_OPTIONS.modified, mode: 'date', date: '2024-01-01' }).modifiedSince).toBe('2024-01-01');
+    expect(with_({ ...DEFAULT_OPTIONS.modified, mode: 'relative', amount: '18', unit: 'm' }).modifiedSince).toBe('18m');
+    expect(modifiedSinceValue({ ...DEFAULT_OPTIONS.modified, mode: 'relative', amount: '0' })).toBeUndefined();
+    expect(modifiedSinceValue({ ...DEFAULT_OPTIONS.modified, mode: 'date', date: '' })).toBeUndefined();
+    expect(fromProfile({ modifiedSince: '2y' }).options.modified).toMatchObject({ mode: 'relative', amount: '2', unit: 'y' });
+    expect(fromProfile({ modifiedSince: '2024-01-01' }).options.modified).toMatchObject({ mode: 'date', date: '2024-01-01' });
+    expect(fromProfile({}).options.modified.mode).toBe('off');
+  });
+
+  it('saves the "linked" files scope only when chosen, and reads it back', () => {
+    const sel = new Set(['Account']);
+    expect(toProfile('dev', OBJECTS, sel, DEFAULT_OPTIONS, DEFAULT_DESTINATION).files?.scope).toBeUndefined();
+    const p = toProfile('dev', OBJECTS, sel, { ...DEFAULT_OPTIONS, files: { ...DEFAULT_OPTIONS.files, scope: 'linked' } }, DEFAULT_DESTINATION);
+    expect(p.files?.scope).toBe('linked');
+    expect(fromProfile(p).options.files.scope).toBe('linked');
+    expect(fromProfile({}).options.files.scope).toBe('all');
   });
 
   it('turns files off cleanly and parses type lists', () => {

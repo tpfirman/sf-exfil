@@ -30,6 +30,7 @@ function fakeApi() {
     budget: { apiCalls: 12, withOverhead: 15, bulkJobs: 0, pctOfRemaining: 0.1, breakdown: { describes: 2, rest: 10, bulk: 0, files: 0 } },
     warnings: [],
     budgetProblem: null,
+    cutoff: null,
     permissions: null,
     apiRequests: { Max: 15000, Remaining: 14000 },
     resume: { found: false },

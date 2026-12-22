@@ -32,6 +32,8 @@ export type FieldDescribe = {
   externalId?: boolean;
   unique?: boolean;
   idLookup?: boolean;
+  /** False when the field can't be used in a WHERE clause. */
+  filterable?: boolean;
 };
 
 export type ChildRelationship = { childSObject: string; field: string; relationshipName?: string | null };
@@ -72,4 +74,10 @@ export type ClassifiedObject = {
   filesPipeline?: boolean;
   /** Why the object is excluded/hidden, for display. */
   note?: string;
+  /** Read in batches filtered on another object's IDs (registry `drivenBy`), never with Bulk. */
+  drivenBy?: { keyObject: string; field: string; batch: number };
+  /** For a field history object: the object(s) whose changes it records, when they could be told. */
+  historyOf?: string[];
+  /** Why a "modified since" cut-off can't be applied (registry `cutoffUnsupported`). */
+  cutoffUnsupported?: string;
 };

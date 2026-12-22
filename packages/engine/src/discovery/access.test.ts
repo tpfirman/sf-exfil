@@ -43,6 +43,17 @@ describe('checkAccess', () => {
     expect(probeSoql(wide)).toBe("SELECT COUNT() FROM Wide__c WHERE X = 'y'");
   });
 
+  it('probes a driven object with a placeholder key filter, which Salesforce requires', async () => {
+    const drivenBy = { keyObject: 'ContentDocument', field: 'ContentDocumentId', batch: 200 };
+    const cdl = { ...plan('ContentDocumentLink', ['Id', 'LinkedEntityId']), drivenBy };
+    expect(probeSoql(cdl)).toBe("SELECT Id, LinkedEntityId FROM ContentDocumentLink WHERE ContentDocumentId = '000000000000000AAA' LIMIT 1");
+    const o = new FakeOrg();
+    o.add({ describe: { name: 'ContentDocumentLink', label: 'x', custom: false, queryable: true, fields: fields(['Id', 'id'], ['LinkedEntityId', 'reference']) }, records: [], requireFilterOn: 'ContentDocumentId' });
+    const conn = new SafeConnection(o.transport, { apiVersion: '62.0', retry: NO_WAIT });
+    expect((await checkAccess(conn, [cdl])).failures).toEqual([]);
+    expect((await checkAccess(conn, [plan('ContentDocumentLink', ['Id', 'LinkedEntityId'])])).failures[0]?.errorCode).toBe('MALFORMED_QUERY');
+  });
+
   it('checks nothing for an empty plan', async () => {
     const o = new FakeOrg();
     const r = await checkAccess(new SafeConnection(o.transport, { apiVersion: '62.0', retry: NO_WAIT }), []);

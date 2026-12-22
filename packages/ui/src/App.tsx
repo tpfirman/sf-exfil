@@ -14,7 +14,7 @@ import { selectionFromProfile } from './selection.js';
 import type { OrgObject, Profile, RunSnapshot, Session } from './types.js';
 import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, type Step, toProfile } from './wizard.js';
 
-type Selection = Pick<Profile, 'preset' | 'objects' | 'exclude'>;
+type Selection = Pick<Profile, 'preset' | 'objects' | 'exclude' | 'history'>;
 const ACTIVE = new Set(['running', 'pausing']);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -25,6 +25,8 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
   const [objects, setObjects] = useState<OrgObject[] | null>(null);
   const [objectsError, setObjectsError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** Exact counts fetched on request (Choose data); null = Salesforce couldn't count it. */
+  const [exact, setExact] = useState<Map<string, number | null>>(new Map());
   const pendingSelection = useRef<Selection | null>(null);
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
   const [destination, setDestination] = useState(DEFAULT_DESTINATION);
@@ -49,6 +51,7 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
     let live = true;
     setObjects(null);
     setObjectsError(null);
+    setExact(new Map());
     api.objects(org).then(
       (r) => {
         if (!live) return;
@@ -108,6 +111,17 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
       following.current?.abort();
     };
   }, [api, follow]);
+
+  const countObjects = async (names: string[]): Promise<number> => {
+    if (!org || names.length === 0) return 0;
+    const r = await api.counts(org, names, options.includeDeleted);
+    setExact((m) => {
+      const next = new Map(m);
+      for (const [n, c] of Object.entries(r.counts)) next.set(n, c);
+      return next;
+    });
+    return r.apiCalls;
+  };
 
   const profile = useMemo(() => (org && objects ? toProfile(org, objects, selected, options, destination) : null), [org, objects, selected, options, destination]);
   const runActive = run !== null && ACTIVE.has(run.state);
@@ -204,7 +218,18 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
           />
         ) : null}
         {step === 'data' ? (
-          <DataStep objects={objects} error={objectsError} selected={selected} onChange={setSelected} onBack={() => setStep('org')} onNext={() => setStep('options')} />
+          <DataStep
+            objects={objects}
+            error={objectsError}
+            selected={selected}
+            onChange={setSelected}
+            history={options.history}
+            onHistory={(history) => setOptions((o) => ({ ...o, history }))}
+            exact={exact}
+            onCount={countObjects}
+            onBack={() => setStep('org')}
+            onNext={() => setStep('options')}
+          />
         ) : null}
         {step === 'options' ? <OptionsStep value={options} onChange={setOptions} onBack={() => setStep('data')} onNext={() => setStep('destination')} /> : null}
         {step === 'destination' && org ? (

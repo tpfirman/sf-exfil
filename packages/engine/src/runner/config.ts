@@ -1,4 +1,4 @@
-import type { SelectionPreset } from '../discovery/discover.js';
+import type { HistoryRule, SelectionPreset } from '../discovery/discover.js';
 import type { LogSetting } from '../log/logger.js';
 import type { ColumnMode, WriterId } from '../writers/types.js';
 
@@ -14,6 +14,16 @@ export type FilesConfig = {
   excludeTypes?: string[];
   /** Include legacy Attachment bodies (default true). */
   attachments?: boolean;
+  /**
+   * `all` (default): every file in the org. `linked`: only files attached to a record this export
+   * holds (ContentDocumentLink LinkedEntityId, or an Attachment's ParentId).
+   */
+  scope?: 'all' | 'linked';
+  /**
+   * With `linked`: objects whose links don't make a file relevant, because every file is linked to
+   * its owner (default User, Group, ContentWorkspace, CollaborationGroup).
+   */
+  linkedIgnore?: string[];
 };
 
 /** The run's log file (`~/.sf-exfil/logs/<alias>/run-<start>.log`). Not part of the resume key. */
@@ -33,6 +43,11 @@ export type RunConfig = {
   preset?: SelectionPreset;
   /** Objects to drop from the selection. */
   exclude?: string[];
+  /**
+   * Field history objects: `preset` (default) selects them like any other object, `selected` only
+   * those of the other selected objects, `none` none.
+   */
+  history?: HistoryRule;
   includeDeleted?: boolean;
   includeFormula?: boolean;
   columnMode?: ColumnMode;
@@ -45,6 +60,13 @@ export type RunConfig = {
   /** Pause when remaining daily API calls fall below this percentage (default 20). */
   safetyFloorPct?: number;
   files?: FilesConfig;
+  /**
+   * Only export records modified on or after this: a date (`2024-01-01`, UTC) or a period back
+   * from the run's start (`365d`, `24m`, `2y`). Filters on LastModifiedDate, else SystemModstamp,
+   * else CreatedDate; objects with none are exported in full. With files scope "all", files are
+   * filtered by their LastModifiedDate too.
+   */
+  modifiedSince?: string;
   /**
    * When the run finishes, drop tables this tool created in earlier runs for objects that are no
    * longer selected, and delete downloaded files that are no longer part of the export. Database

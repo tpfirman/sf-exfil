@@ -1,16 +1,19 @@
-import type { Options } from '../wizard.js';
+import { modifiedSinceValue, type Options } from '../wizard.js';
 import { Button, Check, Field } from './ui.js';
 
 export function OptionsStep({ value, onChange, onBack, onNext }: { value: Options; onChange: (o: Options) => void; onBack: () => void; onNext: () => void }) {
   const set = <K extends keyof Options>(k: K, v: Options[K]) => onChange({ ...value, [k]: v });
   const setFiles = <K extends keyof Options['files']>(k: K, v: Options['files'][K]) => onChange({ ...value, files: { ...value.files, [k]: v } });
   const f = value.files;
+  const m = value.modified;
+  const setModified = (patch: Partial<Options['modified']>) => set('modified', { ...m, ...patch });
+  const modifiedIncomplete = modifiedSinceValue(m) === undefined;
   const nav = (
     <div className="actions">
       <Button kind="ghost" onClick={onBack}>
         Back
       </Button>
-      <Button kind="primary" onClick={onNext}>
+      <Button kind="primary" onClick={onNext} disabled={modifiedIncomplete}>
         Next: destination
       </Button>
     </div>
@@ -24,6 +27,41 @@ export function OptionsStep({ value, onChange, onBack, onNext }: { value: Option
         <h2>Records</h2>
         <Check label="Include deleted and archived records" hint="Uses queryAll, so records in the recycle bin are exported too." checked={value.includeDeleted} onChange={(v) => set('includeDeleted', v)} />
         <Check label="Include formula and roll-up fields" hint="Values as calculated at export time." checked={value.includeFormula} onChange={(v) => set('includeFormula', v)} />
+        <fieldset className="radios">
+          <legend>Which records</legend>
+          <label>
+            <input type="radio" name="modified" checked={m.mode === 'off'} onChange={() => setModified({ mode: 'off' })} /> All records
+          </label>
+          <label>
+            <input type="radio" name="modified" checked={m.mode === 'date'} onChange={() => setModified({ mode: 'date' })} /> Modified since{' '}
+            <input type="date" aria-label="Modified since date" value={m.date} disabled={m.mode !== 'date'} onChange={(e) => setModified({ mode: 'date', date: e.target.value })} />
+          </label>
+          <label>
+            <input type="radio" name="modified" checked={m.mode === 'relative'} onChange={() => setModified({ mode: 'relative' })} /> Modified in the last{' '}
+            <input
+              className="narrow"
+              inputMode="numeric"
+              aria-label="Number of days, months or years"
+              value={m.amount}
+              disabled={m.mode !== 'relative'}
+              onChange={(e) => setModified({ mode: 'relative', amount: e.target.value })}
+            />{' '}
+            <select aria-label="Unit" value={m.unit} disabled={m.mode !== 'relative'} onChange={(e) => setModified({ mode: 'relative', unit: e.target.value as Options['modified']['unit'] })}>
+              <option value="d">days</option>
+              <option value="m">months</option>
+              <option value="y">years</option>
+            </select>
+          </label>
+          <span className="field-hint">
+            {modifiedIncomplete
+              ? m.mode === 'date'
+                ? 'Pick a date.'
+                : 'Enter a whole number.'
+              : m.mode === 'off'
+                ? 'Every record of the selected objects.'
+                : 'Filters on the last modified date (or the created date when that is all an object has). Objects that can't be filtered by date are exported in full. Files are filtered by their own last modified date, unless only files attached to exported records are chosen. A period is counted back from when the export starts.'}
+          </span>
+        </fieldset>
         <fieldset className="radios">
           <legend>Columns</legend>
           <label>
@@ -42,6 +80,16 @@ export function OptionsStep({ value, onChange, onBack, onNext }: { value: Option
         <Check label="Download Files, Notes and Attachments" hint="Each file costs one API call. Checksums are verified against Salesforce." checked={f.enabled} onChange={(v) => setFiles('enabled', v)} />
         {f.enabled ? (
           <div className="indent">
+            <fieldset className="radios">
+              <legend>Which files</legend>
+              <label>
+                <input type="radio" name="files-scope" checked={f.scope === 'all'} onChange={() => setFiles('scope', 'all')} /> All files in the org
+              </label>
+              <label>
+                <input type="radio" name="files-scope" checked={f.scope === 'linked'} onChange={() => setFiles('scope', 'linked')} /> Only files attached to exported records{' '}
+                <span className="field-hint">a file linked only to its owner, a group or a library is skipped</span>
+              </label>
+            </fieldset>
             <Check label="Latest version only" checked={f.latestOnly} onChange={(v) => setFiles('latestOnly', v)} />
             <Check label="Include classic Attachments" checked={f.attachments} onChange={(v) => setFiles('attachments', v)} />
             <div className="grid-3">

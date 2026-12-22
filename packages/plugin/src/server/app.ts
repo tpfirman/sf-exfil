@@ -12,6 +12,7 @@ import {
   type ResumeVerdict,
   createFilesStage,
   discover,
+  exactCounts,
   isExportable,
   type FilesStage,
   type OrgInfo,
@@ -74,6 +75,8 @@ export type ServerDeps = {
 export type SessionEvent = { type: 'claimed'; via: 'opener' | 'printed' } | { type: 'link-stolen' };
 
 const ALIAS = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
+
+const MAX_COUNT_OBJECTS = 2000;
 
 function requireString(v: unknown, what: string): string {
   if (typeof v !== 'string' || v.trim() === '') throw new BadRequestError(`${what} is required.`);
@@ -229,6 +232,34 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
       return withConn(org, async ({ conn }) => ({ objects: (await discover(conn)).map((o) => ({ ...o, exportable: isExportable(o) })) }));
     });
 
+    /**
+     * Exact record counts for objects whose count is unknown or only approximate (25 per API call).
+     * Names are checked against the org's own object list, never used as given.
+     */
+    api.post('/orgs/:org/counts', async (req) => {
+      const { org } = req.params as { org: string };
+      const body = (req.body ?? {}) as { objects?: unknown; includeDeleted?: unknown };
+      if (!Array.isArray(body.objects) || body.objects.length === 0 || body.objects.some((n) => typeof n !== 'string')) {
+        throw new BadRequestError('objects must be a non-empty list of object names.');
+      }
+      if (body.objects.length > MAX_COUNT_OBJECTS) throw new BadRequestError(`At most ${MAX_COUNT_OBJECTS} objects can be counted at once.`);
+      const names = [...new Set(body.objects as string[])];
+      return withConn(org, async ({ conn }) => {
+        const known = new Map((await discover(conn, { counts: false })).filter(isExportable).map((o) => [o.name, o]));
+        const unknown = names.filter((n) => !known.has(n));
+        if (unknown.length > 0) throw new BadRequestError(`Not exportable objects of this org: ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ', …' : ''}`);
+        const before = conn.requestCount;
+        const counts = await exactCounts(
+          conn,
+          names.map((n) => {
+            const o = known.get(n);
+            return { name: n, ...(o?.requiredFilter ? { where: o.requiredFilter } : {}), includeDeleted: body.includeDeleted === true };
+          }),
+        );
+        return { counts: Object.fromEntries(counts), apiCalls: conn.requestCount - before + 1 };
+      });
+    });
+
     /** Default output folder and file name for an org and writer (what resolveProfile would pick). */
     api.get('/defaults', async (req) => {
       const q = req.query as { org?: string; writer?: string };
@@ -252,7 +283,9 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
             estimatedRecords: x.estimatedRecords ?? null,
             fields: x.fields.length,
             skippedFields: x.skipped.length,
+            ...(x.cutoffNote ? { cutoffNote: x.cutoffNote } : {}),
           })),
+          cutoff: p.cutoff ?? null,
           notExported: p.notExported,
           budget: p.budget,
           warnings: p.warnings,

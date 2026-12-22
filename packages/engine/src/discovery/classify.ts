@@ -8,10 +8,16 @@ export type Registry = {
   unsupported: Record<string, string>;
   /** Objects whose COUNT() doesn't match SELECT; the value explains the gap in the manifest. */
   countUnreliable: Record<string, string>;
+  /** Objects that refuse a date filter; the value explains why. */
+  cutoffUnsupported: Record<string, string>;
   bulkUnsupported: string[];
   bulkUnsupportedSuffixes: string[];
   systemSuffixes: string[];
   historyNotBusiness: string[];
+  /** Objects that can only be queried filtered on another object's IDs. */
+  drivenBy: Record<string, { keyObject: string; field: string; batch: number }>;
+  /** History objects whose parent the name patterns get wrong. */
+  historyParents: Record<string, string[]>;
   systemObjects: string[];
 };
 
@@ -25,10 +31,13 @@ export const REGISTRY: Registry = {
   filesPipeline: stripComments(registryJson.filesPipeline),
   unsupported: stripComments(registryJson.unsupported),
   countUnreliable: stripComments(registryJson.countUnreliable),
+  cutoffUnsupported: stripComments(registryJson.cutoffUnsupported),
   bulkUnsupported: registryJson.bulkUnsupported,
   bulkUnsupportedSuffixes: registryJson.bulkUnsupportedSuffixes,
   systemSuffixes: registryJson.systemSuffixes,
   historyNotBusiness: registryJson.historyNotBusiness,
+  drivenBy: stripComments(registryJson.drivenBy as unknown as Record<string, { keyObject: string; field: string; batch: number }>),
+  historyParents: stripComments(registryJson.historyParents as unknown as Record<string, string[]>),
   systemObjects: registryJson.systemObjects,
 };
 
@@ -56,6 +65,8 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
   const bulkUnsupported =
     reg.bulkUnsupported.includes(name) || endsWithAny(name, reg.bulkUnsupportedSuffixes) !== undefined;
   const filesNote = reg.filesPipeline[name];
+  const drivenBy = reg.drivenBy[name];
+  const cutoffUnsupported = reg.cutoffUnsupported[name];
 
   const base = {
     name,
@@ -64,6 +75,8 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
     bulkUnsupported,
     ...(requiredFilter ? { requiredFilter } : {}),
     ...(filesNote ? { filesPipeline: true } : {}),
+    ...(drivenBy ? { drivenBy } : {}),
+    ...(cutoffUnsupported ? { cutoffUnsupported } : {}),
   };
   const out = (category: ObjectCategory, businessDefault: boolean, note?: string): ClassifiedObject => ({
     ...base,
@@ -77,8 +90,8 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
   if (name.endsWith('__b')) return out('bigObject', false, 'Big Object: excluded by default');
   if (name.endsWith('__x')) return out('external', false, 'External Object: data lives outside Salesforce');
   if (reg.unsupported[name]) return out('unsupported', false, reg.unsupported[name]);
-  // Plain export is impossible without a per-parent filter; the files pipeline queries it in batches.
-  if (name === 'ContentDocumentLink') return out('standard', false, filesNote);
+  // Needs a filter on another object's IDs: read in batches of them (never with Bulk).
+  if (drivenBy) return out('standard', true, `Read in batches of ${drivenBy.batch} ${drivenBy.keyObject} IDs`);
 
   if (reg.systemObjects.includes(name) || endsWithAny(name, reg.systemSuffixes) || g.customSetting) {
     return out('system', false, g.customSetting ? 'Custom setting' : undefined);
@@ -91,6 +104,34 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
   return out('standard', true, filesNote);
 }
 
+/**
+ * The object(s) a field history object records changes of, worked out from its name and accepted
+ * only when that object exists in the org: `XFieldHistory` and `XHistory` → `X`, `X__History` →
+ * `X__c` (namespaced too). The registry covers the exceptions (ActivityFieldHistory → Task, Event).
+ */
+export function historyParent(name: string, exists: (n: string) => boolean, reg: Registry = REGISTRY): string[] | undefined {
+  const listed = reg.historyParents[name];
+  if (listed) {
+    const found = listed.filter(exists);
+    return found.length > 0 ? found : undefined;
+  }
+  const candidates: string[] = [];
+  if (name.endsWith('__History')) candidates.push(`${name.slice(0, -'__History'.length)}__c`);
+  else {
+    if (name.endsWith('FieldHistory')) candidates.push(name.slice(0, -'FieldHistory'.length));
+    if (name.endsWith('History')) candidates.push(name.slice(0, -'History'.length));
+  }
+  const parent = candidates.find((c) => c.length > 0 && exists(c));
+  return parent ? [parent] : undefined;
+}
+
 export function classifyAll(objects: GlobalSObject[], reg: Registry = REGISTRY): ClassifiedObject[] {
-  return objects.map((o) => classifyObject(o, reg)).sort((a, b) => a.name.localeCompare(b.name));
+  const all = objects.map((o) => classifyObject(o, reg));
+  const names = new Set(all.map((o) => o.name));
+  for (const o of all) {
+    if (o.category !== 'history') continue;
+    const parents = historyParent(o.name, (n) => names.has(n), reg);
+    if (parents) o.historyOf = parents;
+  }
+  return all.sort((a, b) => a.name.localeCompare(b.name));
 }

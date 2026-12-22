@@ -1,3 +1,4 @@
+import { CUTOFF_PATTERN } from '../util/cutoff.js';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,10 @@ export const PROFILE_SCHEMA = {
     preset: { enum: ['business', 'everything', 'none'], description: 'Quick-select: "business" = all business data' },
     objects: { ...stringList, description: 'Object API names to export (added to the preset)' },
     exclude: { ...stringList, description: 'Object API names to leave out' },
+    history: {
+      enum: ['preset', 'selected', 'none'],
+      description: 'Field history: "preset" selects it like other objects, "selected" only for the selected objects, "none" none',
+    },
     includeDeleted: { type: 'boolean', description: 'Include deleted/archived records (queryAll)' },
     includeFormula: { type: 'boolean', description: 'Include formula and roll-up fields' },
     columnMode: { enum: ['typed', 'text'], description: 'Typed columns, or everything as text (lossless)' },
@@ -48,6 +53,7 @@ export const PROFILE_SCHEMA = {
       },
     },
     bulkThreshold: { type: 'integer', minimum: 0 },
+    modifiedSince: { type: 'string', pattern: CUTOFF_PATTERN },
     safetyFloorPct: { type: 'number', minimum: 0, maximum: 100 },
     prune: {
       type: 'boolean',
@@ -74,6 +80,8 @@ export const PROFILE_SCHEMA = {
         includeTypes: stringList,
         excludeTypes: stringList,
         attachments: { type: 'boolean' },
+        scope: { enum: ['all', 'linked'], description: '"linked": only files attached to exported records' },
+        linkedIgnore: { ...stringList, description: 'With scope "linked": objects whose links never count (default User, Group, ContentWorkspace, CollaborationGroup)' },
       },
     },
   },

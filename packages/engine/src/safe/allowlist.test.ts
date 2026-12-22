@@ -40,6 +40,7 @@ describe('allowlist: permitted reads', () => {
     "SELECT Id FROM Account WHERE Name = 'Update Viewstat'",
     "SELECT Id FROM Account WHERE Description = 'it\\'s for update'",
     'SELECT Id, ViewCount__c FROM Account WHERE Name LIKE \'Format%\'',
+    "SELECT Id FROM Account WHERE (Name = 'for update') AND (LastModifiedDate >= 2024-01-01T00:00:00Z) ORDER BY Id LIMIT 2000",
   ])('SOQL whose literals mention a blocked clause: %s', (soql) => {
     allowed({ method: 'GET', path: `${V}/query?q=${encodeURIComponent(soql)}` });
     allowed({ method: 'POST', path: `${V}/jobs/query`, body: j({ operation: 'query', query: soql }) });
@@ -53,6 +54,25 @@ describe('allowlist: permitted reads', () => {
       method: 'POST',
       path: `${V}/jobs/query`,
       body: j({ operation: 'queryAll', query: '  select Id from Account', contentType: 'CSV', columnDelimiter: 'COMMA', lineEnding: 'LF' }),
+    }));
+
+  it('ContentDocumentLink read by document IDs', () =>
+    allowed({
+      method: 'GET',
+      path: `${V}/query?q=${encodeURIComponent("SELECT Id, LinkedEntityId FROM ContentDocumentLink WHERE ContentDocumentId IN ('069000000000001AAA', '069000000000002AAA')")}`,
+    }));
+
+  it('composite batch of COUNT() queries', () =>
+    allowed({
+      method: 'POST',
+      path: `${V}/composite/batch`,
+      body: j({
+        haltOnError: false,
+        batchRequests: [
+          { method: 'GET', url: `${V}/query?q=${encodeURIComponent('SELECT COUNT() FROM Account')}` },
+          { method: 'GET', url: `${V}/queryAll?q=${encodeURIComponent("SELECT COUNT() FROM Task WHERE Subject = 'FOR UPDATE'")}` },
+        ],
+      }),
     }));
 
   it('composite batch of GETs', () =>
@@ -188,6 +208,17 @@ describe('allowlist: every write path is blocked', () => {
     ['SOQL UPDATE TRACKING', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM FAQ__kav WITH DATA CATEGORY Geo__c AT usa__c UPDATE TRACKING')}` }],
     ['SOQL FOR VIEW', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account LIMIT 1 FOR VIEW')}` }],
     ['SOQL FOR REFERENCE (queryAll)', { method: 'GET', path: `${V}/queryAll?q=${encodeURIComponent('SELECT Id FROM Account for   reference')}` }],
+    ['ContentDocumentLink create', { method: 'POST', path: `${V}/sobjects/ContentDocumentLink`, body: j({ ContentDocumentId: '069000000000001AAA', LinkedEntityId: '001000000000001AAA' }) }],
+    ['ContentDocumentLink update', { method: 'PATCH', path: `${V}/sobjects/ContentDocumentLink/06A000000000001AAA`, body: j({ ShareType: 'C' }) }],
+    ['ContentDocumentLink delete', { method: 'DELETE', path: `${V}/sobjects/ContentDocumentLink/06A000000000001AAA` }],
+    [
+      'composite COUNT() FOR UPDATE',
+      {
+        method: 'POST',
+        path: `${V}/composite/batch`,
+        body: j({ batchRequests: [{ method: 'GET', url: `${V}/query?q=${encodeURIComponent('SELECT COUNT() FROM Account FOR UPDATE')}` }] }),
+      },
+    ],
     ['SOQL FOR UPDATE', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account FOR UPDATE')}` }],
     ['SOQL clause after a literal', { method: 'GET', path: `${V}/query?q=${encodeURIComponent("SELECT Id FROM Account WHERE Name = 'it\\'s' FOR VIEW")}` }],
     ['SOQL clause with + spaces', { method: 'GET', path: `${V}/query?q=SELECT+Id+FROM+Account+FOR+VIEW` }],

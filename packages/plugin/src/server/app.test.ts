@@ -242,6 +242,19 @@ describe('orgs, objects and plan', () => {
     expect(r.objects.find((o: { name: string }) => o.name === 'Account')).toMatchObject({ exportable: true, businessDefault: true });
   });
 
+  it('counts objects exactly on request, only ones the org has, and only for a session', async () => {
+    const { app, call } = setup();
+    const r = await call('POST', '/api/orgs/dev/counts', { objects: ['Account', 'Contact'] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ counts: { Account: 3, Contact: 2 }, apiCalls: expect.any(Number) });
+    const bad = await call('POST', '/api/orgs/dev/counts', { objects: ['Account', 'Nope__c'] });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toMatch(/Nope__c/);
+    expect((await call('POST', '/api/orgs/dev/counts', { objects: [] })).statusCode).toBe(400);
+    const anon = await app.inject({ method: 'POST', url: '/api/orgs/dev/counts', headers: { host: HOST }, payload: { objects: ['Account'] } });
+    expect(anon.statusCode).toBe(401);
+  });
+
   it('plans an export without writing anything', async () => {
     const r = await setup().call('POST', '/api/plan', { org: 'dev', profile: profile() });
     expect(r.statusCode).toBe(200);

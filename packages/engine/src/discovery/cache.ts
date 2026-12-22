@@ -2,7 +2,10 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { SObjectDescribe } from './types.js';
 
-type CacheFile = { version: 1; fetchedAt: Record<string, string>; objects: Record<string, SObjectDescribe> };
+/** Bumped when the trimmed describe gains a property, so older caches are fetched again. */
+const VERSION = 2;
+
+type CacheFile = { version: typeof VERSION; fetchedAt: Record<string, string>; objects: Record<string, SObjectDescribe> };
 
 /**
  * Per-org describe cache stored as one JSON file: `<dir>/<orgId>-v<apiVersion>.json`.
@@ -10,7 +13,7 @@ type CacheFile = { version: 1; fetchedAt: Record<string, string>; objects: Recor
  */
 export class DescribeCache {
   readonly #file: string;
-  #data: CacheFile = { version: 1, fetchedAt: {}, objects: {} };
+  #data: CacheFile = { version: VERSION, fetchedAt: {}, objects: {} };
   #dirty = false;
 
   public constructor(
@@ -31,7 +34,7 @@ export class DescribeCache {
   public async load(): Promise<void> {
     try {
       const parsed = JSON.parse(await readFile(this.#file, 'utf8')) as CacheFile;
-      if (parsed.version === 1) this.#data = parsed;
+      if (parsed.version === VERSION) this.#data = parsed;
     } catch {
       // missing or corrupt cache: start empty
     }
@@ -50,7 +53,7 @@ export class DescribeCache {
   }
 
   public clear(): void {
-    this.#data = { version: 1, fetchedAt: {}, objects: {} };
+    this.#data = { version: VERSION, fetchedAt: {}, objects: {} };
     this.#dirty = true;
   }
 
