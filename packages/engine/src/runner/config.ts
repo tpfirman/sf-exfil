@@ -34,6 +34,12 @@ export type RunConfig = {
   /** Pause when remaining daily API calls fall below this percentage (default 20). */
   safetyFloorPct?: number;
   files?: FilesConfig;
+  /**
+   * When the run finishes, drop tables this tool created in earlier runs for objects that are no
+   * longer selected, and delete downloaded files that are no longer part of the export. Database
+   * outputs only (a CSV zip is always a fresh snapshot). Default false.
+   */
+  prune?: boolean;
 };
 
 export const CONFIG_DEFAULTS = {

@@ -75,6 +75,10 @@ SF_EXFIL_PASSWORD=... sf exfil run -o myOrg --objects Account,Contact,Opportunit
 # Only the objects you list (no preset), into a chosen folder
 sf exfil run -o myOrg --preset none --objects Account,Contact -d ~/Backups/salesforce
 
+# Continue an interrupted export in a folder, with the settings it started with
+sf exfil status -d ~/sf-exfil/myOrg
+sf exfil run --resume ~/sf-exfil/myOrg
+
 # Diagnostics to paste into a GitHub issue (sanitised; nothing is sent anywhere)
 sf exfil diag
 ```
@@ -83,7 +87,9 @@ Other `sf exfil run` options:
 - `--include-deleted`: include deleted and archived records.
 - `--text-columns`: store every column as text instead of typed columns.
 - `--no-files`: skip Files, Notes and Attachments.
-- `--fresh`: start over instead of resuming an interrupted run in the output folder.
+- `--fresh`: start over instead of continuing an interrupted or partial run in the output folder.
+- `--resume <folder>`: continue the export in that folder with the settings it started with (see below).
+- `--prune`: drop tables and downloaded files left from earlier runs for objects you no longer select (DuckDB and SQLite).
 - `--exclude`: leave objects out of a preset.
 
 `sf exfil run --help` lists them all. With `--encrypt`, the password comes from `SF_EXFIL_PASSWORD`, or you're asked for it twice.
@@ -93,15 +99,38 @@ sf-exfil keeps profiles, a cache of object descriptions and the last error (for 
 | Exit code | Meaning |
 |---|---|
 | 0 | Complete |
-| 2 | Partial: some objects or files failed (see the summary and manifest) |
+| 2 | Partial: some objects or files failed (see the summary and manifest). **Re-run the same command within 7 days to retry only what failed.** |
 | 3 | Paused or not started: not enough API allowance, the safety floor was reached, Ctrl+C, or an auth or network problem. **Re-run the same command to resume.** |
+
+### Resuming and re-running
+
+Every run pulls all of the selected data again; there is no incremental export. Resuming only finishes a run that didn't finish.
+
+While a run is going, its progress is saved in `<output folder>/.sf-exfil/` (a journal, staged pages and a lock). Re-running the **same export** (same settings, same output folder, same org) continues it:
+
+| How the run ended | Re-running it |
+|---|---|
+| Paused (Ctrl+C, the Pause button, the API safety floor, an expired session, a network failure, not enough allowance) | Continues: finished objects are skipped, the others continue after their last saved page. |
+| Crashed, killed or the computer lost power | Continues the same way. |
+| **Partial**: some objects or files failed | Within 7 days of the run's start, retries **only what failed**; a failed object continues after its last good page. After 7 days, or with `--fresh`, it pulls everything again. |
+| Complete | Pulls everything again (the journal was removed when it finished). |
+
+- Each failed object also gets one more attempt at the end of the run before it counts as failed.
+- A resumed run keeps the object list it started with. Objects added to the org since (with a preset) are exported by the next run that starts from scratch, and the run says so.
+- What decides "the same export" is every setting except concurrency and `prune`. When something differs, the run starts over and says why (for example "The export settings changed (columnMode)").
+- `sf exfil run --resume <folder>` continues the export in a folder with the settings stored in its journal, so you don't need the profile or flags. `sf exfil status -d <folder>` shows what a folder holds. In the web UI, the Review step shows an earlier export in the chosen folder, and can resume it with its own settings. After a partial run, the Report has a **Retry what failed** button.
+- Encrypted outputs need the same password to continue; a wrong one is refused before any data is fetched. The password is never stored.
+- Only one export can use an output folder at a time. A lock left by a process that no longer runs is taken over.
+- Scheduled runs (cron and similar) that should always pull everything: add `--fresh`, otherwise a run after a partial one retries only what failed.
+- After a partial run, an unencrypted CSV export keeps its finished CSV tables in `.sf-exfil/` (as private as the zip) so the retry only re-exports what failed. An encrypted one keeps no plaintext copies, so its retry exports everything again.
 
 ### Outputs
 
 Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or Destination in the UI). Everything an export writes is readable only by you.
 
-- **DuckDB / SQLite**: one database file (`<alias>.duckdb` or `<alias>.sqlite`). Each run replaces the tables in place. The file also contains:
+- **DuckDB / SQLite**: one database file (`<alias>.duckdb` or `<alias>.sqlite`). Each run replaces the tables in place. A table whose object fails in a run keeps the data of the last run that exported it. Tables of objects you no longer select are kept unless you prune (`--prune`, or the option on the Destination step). The file also contains:
   - `_runs`: run history
+  - `_objects`: each object's status in the last run (`done`, `failed`, `not_selected`, `not_exported`), when it was last exported in full, its row count and its last error
   - `_manifest`: each run's manifest
   - `_relationships`: lookup field → parent object
   - `_fields`: the fields that were exported or skipped, and why

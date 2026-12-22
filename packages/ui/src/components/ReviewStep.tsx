@@ -12,6 +12,8 @@ export function ReviewStep(props: {
   onBack: () => void;
   onEditOptions: () => void;
   onStart: (fresh: boolean) => void;
+  /** Continue the export in the folder with its own settings. */
+  onResumeFolder: (outDir: string, password?: string) => void;
 }) {
   const { api, org, profile } = props;
   const [plan, setPlan] = useState<PlanSummary | null>(null);
@@ -92,6 +94,8 @@ export function ReviewStep(props: {
             </dl>
           </div>
 
+          <ResumeBanner plan={plan} fresh={fresh} starting={props.starting} onResumeFolder={props.onResumeFolder} />
+
           {plan.budgetProblem ? (
             <Alert kind="error" title="This export can't start right now">
               <p className="alert-p">{plan.budgetProblem}</p>
@@ -130,6 +134,42 @@ export function ReviewStep(props: {
       {props.startError ? <Alert kind="error" title="The export did not start">{props.startError}</Alert> : null}
       {nav}
     </section>
+  );
+}
+
+function ResumeBanner(props: { plan: PlanSummary; fresh: boolean; starting: boolean; onResumeFolder: (outDir: string, password?: string) => void }) {
+  const r = props.plan.resume;
+  const [pw, setPw] = useState('');
+  if (!r.found) return null;
+  const when = new Date(r.startedAt).toLocaleString();
+  const o = r.objects;
+  const progress = `${fmt(o.done)} of ${fmt(o.total)} objects done${o.failed ? `, ${fmt(o.failed)} failed` : ''}`;
+  const what = r.status === 'partial' ? 'An export that finished with errors' : 'An interrupted export';
+  if (r.resumable && !props.fresh) {
+    return (
+      <Alert kind="info" title="This continues an earlier export">
+        {what} from {when} is in this folder ({progress}). Starting continues it: finished objects are skipped and the rest continue where they
+        stopped. Tick “start over” to pull everything again instead.
+      </Alert>
+    );
+  }
+  if (r.resumable) {
+    return <Alert kind="warning" title="Starting over">{what} from {when} in this folder will be discarded, and all data pulled again.</Alert>;
+  }
+  return (
+    <Alert kind="warning" title="An earlier export in this folder will be replaced">
+      <p className="alert-p">
+        {what} from {when} is in this folder ({progress}). {r.reason ?? ''} Starting this export discards it.
+      </p>
+      {r.resumableAsIs ? (
+        <div className="input-row">
+          {r.encrypted ? <input type="password" aria-label="Password of the earlier export" placeholder="Its password" value={pw} onChange={(e) => setPw(e.target.value)} /> : null}
+          <Button busy={props.starting} disabled={r.encrypted && !pw} onClick={() => props.onResumeFolder(props.plan.config.outDir, r.encrypted ? pw : undefined)}>
+            Resume that export with its own settings
+          </Button>
+        </div>
+      ) : null}
+    </Alert>
   );
 }
 

@@ -2,12 +2,16 @@ import { readFile } from 'node:fs/promises';
 import { Org } from '@salesforce/core';
 import { Flags, SfCommand } from '@salesforce/sf-plugins-core';
 import {
+  checkResume,
   connectWithOrg,
   createFilesStage,
+  inspectResume,
+  listOrgs,
   type Manifest,
   parseProfile,
   type Profile,
   resolveProfile,
+  type RunConfig,
   runExport,
   type RunStatus,
   saveLastError,
@@ -26,7 +30,11 @@ export default class Run extends SfCommand<RunJson> {
   public static override readonly summary = 'Export Salesforce data (read-only) to DuckDB, SQLite or a CSV zip.';
   public static override readonly description = `Uses your existing sf CLI login. Nothing is ever written to the org.
 
-Start from a profile (see "sf exfil profile init") or use flags; flags override the profile. Re-running the same export resumes an interrupted run. Exit codes: 0 complete, 2 partial, 3 paused (re-run to resume).
+Start from a profile (see "sf exfil profile init") or use flags; flags override the profile. Every run pulls all the data again; there is no incremental export.
+
+Re-running the same export (same settings, same output folder) continues an interrupted one: finished objects are skipped and the others continue after their last saved page. A run that ended partial (some objects or files failed) is continued the same way for 7 days after it started, retrying only what failed. --fresh starts over instead. --resume <folder> continues the export in that folder with the settings it started with, without a profile. "sf exfil status" shows what a folder holds.
+
+Exit codes: 0 complete, 2 partial (re-run to retry what failed), 3 paused (re-run to resume).
 
 For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (twice). It is never stored.`;
 
@@ -35,6 +43,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     '<%= config.bin %> <%= command.id %> --profile prod.json',
     '<%= config.bin %> <%= command.id %> -o prod --objects Account,Contact --writer csv-zip --output-dir ./export',
     `${PASSWORD_ENV}=... <%= config.bin %> <%= command.id %> --profile prod.json --encrypt`,
+    '<%= config.bin %> <%= command.id %> --resume ~/sf-exfil/prod',
   ];
 
   public static override readonly flags = {
@@ -50,7 +59,13 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     'include-deleted': Flags.boolean({ summary: 'Include deleted/archived records.' }),
     'text-columns': Flags.boolean({ summary: 'Store every column as text instead of typed columns.' }),
     files: Flags.boolean({ allowNo: true, summary: 'Download Files, Notes and Attachments (default on).' }),
-    fresh: Flags.boolean({ summary: 'Ignore an interrupted run in the output folder and start over.' }),
+    fresh: Flags.boolean({ summary: 'Ignore an interrupted or partial run in the output folder and start over.' }),
+    resume: Flags.directory({
+      exists: true,
+      summary: 'Continue the export in this output folder, with the settings it started with.',
+      exclusive: ['profile', 'preset', 'objects', 'exclude', 'writer', 'output-dir', 'base-name', 'encrypt', 'include-deleted', 'text-columns', 'files', 'prune'],
+    }),
+    prune: Flags.boolean({ summary: 'Drop tables and downloaded files left from earlier runs for objects no longer selected (database outputs).' }),
     verbose: Flags.boolean({ summary: 'Log every object start and page.' }),
   };
 
@@ -65,6 +80,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
   }
 
   async #run(flags: Record<string, unknown>): Promise<RunJson> {
+    if (flags.resume) return this.#resume(flags);
     let profile: Profile = {};
     if (flags.profile) {
       let raw: unknown;
@@ -88,6 +104,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
       files?: boolean;
       fresh?: boolean;
       verbose?: boolean;
+      prune?: boolean;
       'target-org'?: Org;
     };
     if (f.preset) profile.preset = f.preset;
@@ -99,6 +116,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     if (f.encrypt) profile.encrypt = true;
     if (f['include-deleted']) profile.includeDeleted = true;
     if (f['text-columns']) profile.columnMode = 'text';
+    if (f.prune) profile.prune = true;
     if (f.files !== undefined) profile.files = { ...(profile.files ?? { enabled: true }), enabled: f.files };
     profile.files ??= { enabled: true };
     parseProfile(profile);
@@ -118,6 +136,33 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
 
     const alias = await orgLabel(org);
     const cfg = resolveProfile(profile, { alias, date: new Date().toISOString().slice(0, 10) });
+    return this.#export(org, alias, cfg, f);
+  }
+
+  /** `--resume <folder>`: the settings come from the folder's journal, the org from its org ID. */
+  async #resume(flags: Record<string, unknown>): Promise<RunJson> {
+    const f = flags as { resume: string; fresh?: boolean; verbose?: boolean; 'target-org'?: Org };
+    const found = inspectResume(f.resume);
+    if (!found) throw new Error(`There is no interrupted or partial export in ${f.resume}.`);
+    let org = f['target-org'];
+    if (!org) {
+      const match = (await listOrgs()).find((o) => o.orgId === found.orgId && o.expired !== true);
+      if (!match) {
+        throw new Error(`No sf CLI login found for the org this export is from (${found.orgId}). Log in with "sf org login web", or pass --target-org.`);
+      }
+      org = await Org.create({ aliasOrUsername: match.username });
+    }
+    if (org.getOrgId() !== found.orgId) throw new Error(`--target-org is a different org from the one this export is from (${found.orgId}).`);
+    const verdict = checkResume(found.config, found.orgId);
+    if (!verdict.resumable && !f.fresh) {
+      throw new Error(`This export can't be continued: ${verdict.reason ?? 'unknown reason'} Add --fresh to run it again from scratch with the same settings.`);
+    }
+    const s = found.objects;
+    this.log(`Resuming the export started ${found.startedAt}: ${s.done} of ${s.total} objects done${s.failed ? `, ${s.failed} failed` : ''}.`);
+    return this.#export(org, await orgLabel(org), found.config, f);
+  }
+
+  async #export(org: Org, alias: string, cfg: RunConfig, f: { fresh?: boolean; verbose?: boolean }): Promise<RunJson> {
     const password = cfg.encrypt ? await obtainPassword((message) => this.secretPrompt({ message })) : undefined;
 
     const { conn, info } = await connectWithOrg(org);
@@ -144,6 +189,10 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
         process.exit(130);
       }
     };
+    // SfCommand installs its own SIGINT handler that exits at once, which would
+    // skip the pause. Hold it back while the export runs, then put it back.
+    const inherited = process.listeners('SIGINT');
+    process.removeAllListeners('SIGINT');
     process.on('SIGINT', onSigint);
     let result;
     try {
@@ -159,6 +208,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
       });
     } finally {
       process.off('SIGINT', onSigint);
+      for (const l of inherited) process.on('SIGINT', l as NodeJS.SignalsListener);
     }
 
     this.#summary(result.manifest, result.outputs);
@@ -189,7 +239,13 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
           `${m.files.failed} failed, checksum matches ${m.files.checksumMatches}, mismatches ${m.files.checksumMismatches}.`,
       );
     }
+    if (m.pruned?.length || m.prunedFiles) {
+      this.log(`\nPruned: ${m.pruned?.length ?? 0} table(s) of objects no longer selected${m.pruned?.length ? ` (${m.pruned.join(', ')})` : ''}, ${m.prunedFiles ?? 0} old file(s).`);
+    }
     this.log(`\nRun ${m.run.status}. API calls used: ${m.apiCallsUsed}.`);
+    if (m.run.retryUntil) {
+      this.log(`Some objects or files failed. Run the same command again before ${m.run.retryUntil} to retry only those (or add --fresh to pull everything again).`);
+    }
     for (const o of outputs) this.log(`  → ${o}`);
     for (const n of m.notes) this.log(`\nNote: ${n}`);
   }

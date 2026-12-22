@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { type OrgInfo, type RunConfig, type RunDeps, type RunResult, SafeConnection } from '@sf-exfil/engine';
+import { type OrgInfo, type RunConfig, type RunDeps, type RunResult, runExport, SafeConnection } from '@sf-exfil/engine';
 import { FakeOrg, fields, makeRecords, NO_WAIT } from '@sf-exfil/engine/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type ServerDeps } from './app.js';
@@ -267,6 +267,56 @@ describe('orgs, objects and plan', () => {
 });
 
 describe('runs', () => {
+  it('shows an interrupted export in the chosen folder and resumes it with its own settings', async () => {
+    const { call, runs, o } = setup();
+    // An export started earlier (say from the CLI) and paused.
+    const earlier: RunConfig = { preset: 'none', objects: ['Account', 'Contact'], writer: 'sqlite', outDir: path.join(dir, 'out'), baseName: 'dev', files: { enabled: false } };
+    const ac = new AbortController();
+    const paused = await runExport(earlier, {
+      conn: new SafeConnection(o.transport, { apiVersion: '62.0', retry: NO_WAIT }),
+      org: ORG,
+      toolVersion: '0.0.0-test',
+      cacheDir: path.join(dir, 'cache'),
+      signal: ac.signal,
+      tuning: { restPageSize: 1, sleep: async () => {} },
+      onEvent: (e) => e.type === 'progress' && ac.abort(),
+    });
+    expect(paused.status).toBe('paused');
+
+    // The wizard's settings differ (files on, CSV), so starting them would discard it.
+    const plan = (await call('POST', '/api/plan', { org: 'dev', profile: profile({ writer: 'csv-zip', baseName: 'dev' }) })).json();
+    expect(plan.resume).toMatchObject({ found: true, resumable: false, sameOrg: true, resumableAsIs: true, encrypted: false, status: 'paused' });
+    expect(plan.resume.reason).toMatch(/settings changed \(.*writer.*\)/);
+    expect(JSON.stringify(plan.resume)).not.toContain(dir);
+
+    expect((await call('POST', '/api/runs/resume-folder', { org: 'dev', outDir: 'relative/out' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/runs/resume-folder', { org: 'dev', outDir: path.join(dir, 'nothing-here') })).statusCode).toBe(400);
+    const started = await call('POST', '/api/runs/resume-folder', { org: 'dev', outDir: path.join(dir, 'out') });
+    expect(started.statusCode).toBe(202);
+    await runs.settled();
+    const cur = (await call('GET', '/api/runs/current')).json().run;
+    expect(cur.state).toBe('complete');
+    expect(cur.config).toMatchObject({ writer: 'sqlite', files: { enabled: false } });
+    expect(cur.result.manifest.run.resumed).toBe(true);
+  });
+
+  it('retries a partial run from the report', async () => {
+    let n = 0;
+    const runExport = vi.fn(async (): Promise<RunResult> => {
+      n++;
+      const status = n === 1 ? 'partial' : 'complete';
+      return { status, manifest: { run: n === 1 ? { retryUntil: '2099-01-01T00:00:00Z' } : {} } as RunResult['manifest'], outputs: [] };
+    });
+    const { call, runs } = setup({ runExport });
+    await call('POST', '/api/runs', { org: 'dev', profile: profile() });
+    await runs.settled();
+    expect((await call('GET', '/api/runs/current')).json().run.state).toBe('partial');
+    expect((await call('POST', '/api/runs/current/resume')).statusCode).toBe(200);
+    await runs.settled();
+    expect((await call('GET', '/api/runs/current')).json().run.state).toBe('complete');
+    expect(runExport).toHaveBeenCalledTimes(2);
+  });
+
   it('runs a real export end to end and streams its events', async () => {
     const { call, runs } = setup();
     const start = await call('POST', '/api/runs', { org: 'dev', profile: profile() });

@@ -12,6 +12,7 @@ import {
   type MetaTable,
   type ObjectSchema,
   type ObjectSink,
+  type ObjectStatusInput,
   rowKey,
   type Writer,
   type WriterContext,
@@ -86,7 +87,13 @@ class SqliteSink implements ObjectSink {
   public async abort(): Promise<void> {
     this.db.exec(`DROP TABLE IF EXISTS ${quoteIdent(stageName(this.schema.object))}`);
   }
+
+  public async release(): Promise<void> {}
 }
+
+const OBJECTS_DDL = `CREATE TABLE IF NOT EXISTS "_objects" (
+  object TEXT PRIMARY KEY, status_last_run TEXT, last_run_id TEXT, last_success_run_id TEXT,
+  last_success_at TEXT, rows INTEGER, error TEXT)`;
 
 export class SqliteWriter implements Writer {
   public readonly id = 'sqlite' as const;
@@ -139,8 +146,74 @@ export class SqliteWriter implements Writer {
     })();
   }
 
+  #tableExists(name: string): boolean {
+    return this.#conn.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name) !== undefined;
+  }
+
+  public async hasTable(object: string): Promise<boolean> {
+    return this.#tableExists(object);
+  }
+
+  public async hasStage(object: string): Promise<boolean> {
+    return this.#tableExists(stageName(object));
+  }
+
+  public async writeObjectStatus(input: ObjectStatusInput): Promise<string[]> {
+    const db = this.#conn;
+    const pruned: string[] = [];
+    db.transaction(() => {
+      db.exec(OBJECTS_DDL);
+      const count = (o: string) =>
+        this.#tableExists(o) ? (db.prepare(`SELECT count(*) AS n FROM ${quoteIdent(o)}`).get() as { n: number }).n : null;
+      const upsert = db.prepare(`INSERT INTO "_objects" (object, status_last_run, last_run_id, last_success_run_id, last_success_at, rows, error)
+        VALUES (@object, @status, @runId, @successRun, @successAt, @rows, @error)
+        ON CONFLICT(object) DO UPDATE SET status_last_run = excluded.status_last_run, last_run_id = excluded.last_run_id,
+          last_success_run_id = coalesce(excluded.last_success_run_id, last_success_run_id),
+          last_success_at = coalesce(excluded.last_success_at, last_success_at), rows = excluded.rows, error = excluded.error`);
+      const inRun = new Set<string>();
+      for (const e of input.entries) {
+        inRun.add(e.object);
+        const done = e.status === 'done';
+        upsert.run({
+          object: e.object,
+          status: e.status,
+          runId: input.runId,
+          successRun: done ? input.runId : null,
+          successAt: done ? input.finishedAt : null,
+          rows: done ? e.rows : count(e.object),
+          error: e.error,
+        });
+      }
+      const known = db.prepare(`SELECT object FROM "_objects"`).all() as Array<{ object: string }>;
+      for (const { object } of known) {
+        if (inRun.has(object)) continue;
+        if (input.prune) {
+          if (this.#tableExists(object)) pruned.push(object);
+          db.exec(`DROP TABLE IF EXISTS ${quoteIdent(object)}`);
+          db.prepare(`DELETE FROM "_objects" WHERE object = ?`).run(object);
+        } else {
+          db.prepare(`UPDATE "_objects" SET status_last_run = 'not_selected', last_run_id = ?, rows = ? WHERE object = ?`).run(input.runId, count(object), object);
+        }
+      }
+    })();
+    return pruned;
+  }
+
+  /** Drop leftover staging tables, except those a resumable run still needs. */
+  #dropStages(keep: Set<string>): void {
+    const db = this.#conn;
+    const rows = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).filter(
+      (t) => t.name.startsWith('_stage_') || t.name.startsWith('_new_'),
+    );
+    for (const { name } of rows) {
+      if (name.startsWith('_stage_') && keep.has(name.slice('_stage_'.length))) continue;
+      db.exec(`DROP TABLE IF EXISTS ${quoteIdent(name)}`);
+    }
+  }
+
   public async close(input: FinalizeInput): Promise<string[]> {
     const db = this.#conn;
+    this.#dropStages(new Set(input.resumable ? (input.keepStages ?? []) : []));
     const r = input.run;
     db.prepare(`INSERT OR REPLACE INTO "_runs" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       r.runId, r.startedAt, r.finishedAt, r.status, r.orgId, r.username, r.toolVersion, r.objects, r.rows,

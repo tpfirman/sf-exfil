@@ -134,6 +134,48 @@ describe.each(ids)('writer contract: %s', (id) => {
     expect(t.rows.map((r) => r['Id'])).toEqual([1, 2, 3, 4, 5].map((n) => row(n)[0]));
   });
 
+  it('release keeps staged pages so a later begin continues them; close cleans up leftovers', async () => {
+    const w = factory.create(ctx());
+    await w.open();
+    expect(await w.hasTable('Account')).toBe(false);
+    expect(await w.hasStage('Account')).toBe(false);
+    const s1 = await w.beginObject(schema);
+    await s1.writePage(page(1, 2));
+    await s1.release(); // the object failed partway
+    expect(await w.hasStage('Account')).toBe(true);
+    const s2 = await w.beginObject(schema, { afterPage: 1, rowsSoFar: 2 });
+    await s2.writePage(page(3));
+    expect(await s2.commit()).toEqual({ rows: 3 });
+    expect(await w.hasTable('Account')).toBe(true);
+    expect(await w.hasStage('Account')).toBe(false);
+    // A failed object of a partial run keeps its staging; anything else staged is removed.
+    const kept = await w.beginObject({ object: 'Contact', fields: [f('Id', 'id')] });
+    await kept.writePage({ columns: ['Id'], rows: [['003000000000000001']] });
+    await kept.release();
+    const stray = await w.beginObject({ object: 'Lead', fields: [f('Id', 'id')] });
+    await stray.writePage({ columns: ['Id'], rows: [['00Q000000000000001']] });
+    await stray.release();
+    await w.writeObjectStatus({
+      runId: 'run-1',
+      finishedAt: '2026-01-01T00:01:00Z',
+      entries: [
+        { object: 'Account', status: 'done', rows: 3, error: null },
+        { object: 'Contact', status: 'failed', rows: null, error: 'boom' },
+      ],
+      prune: false,
+    });
+    await w.close({ manifest: {}, run: run(3), resumable: true, keepStages: ['Contact'] });
+    const objects = await readTable(w, id, '_objects');
+    expect(objects.rows.find((r) => r['object'] === 'Contact')).toMatchObject({ status_last_run: 'failed', error: 'boom' });
+    expect(String(objects.rows.find((r) => r['object'] === 'Account')?.['last_success_run_id'])).toBe('run-1');
+
+    const again = factory.create(ctx());
+    await again.open();
+    expect(await again.hasStage('Lead')).toBe(false);
+    expect(await again.hasStage('Contact')).toBe(true);
+    await again.dispose();
+  });
+
   it('keeps rows that share an Id when the schema has no row key', async () => {
     const w = factory.create(ctx());
     await w.open();

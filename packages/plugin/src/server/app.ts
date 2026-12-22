@@ -6,6 +6,9 @@ import {
   ApiLimitError,
   AuthError,
   checkPermissions,
+  checkResume,
+  inspectResume,
+  type ResumeVerdict,
   createFilesStage,
   discover,
   isExportable,
@@ -121,6 +124,26 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
   };
 
   const today = () => (deps.now?.() ?? new Date()).toISOString().slice(0, 10);
+  /** What the Review screen shows about an earlier export in the chosen folder (no settings, no paths). */
+  const resumeInfo = (v: ResumeVerdict, orgId: string) =>
+    v.found && v.summary
+      ? {
+          found: true,
+          resumable: v.resumable,
+          ...(v.reason ? { reason: v.reason } : {}),
+          status: v.summary.status,
+          startedAt: v.summary.startedAt,
+          objects: v.summary.objects,
+          files: v.summary.files,
+          sameOrg: v.summary.orgId === orgId,
+          encrypted: v.summary.config.encrypt === true,
+          writer: v.summary.config.writer,
+          ...(v.summary.retryUntil ? { retryUntil: v.summary.retryUntil } : {}),
+          // Would it continue if started with its own settings (the "Resume this export" button)?
+          resumableAsIs: v.summary.orgId === orgId && checkResume(v.summary.config, orgId).resumable,
+        }
+      : { found: false };
+
   const toConfig = (org: string, profile: unknown): RunConfig => {
     const p: Profile = parseProfile(profile ?? {});
     return resolveProfile({ ...p, files: p.files ?? { enabled: true } }, { alias: org, date: today() });
@@ -235,6 +258,7 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
           budgetProblem: p.budgetProblem ?? null,
           permissions: p.perms ?? null,
           apiRequests: p.limits.DailyApiRequests ?? null,
+          resume: resumeInfo(checkResume(cfg, info.orgId), info.orgId),
         };
       });
     });
@@ -252,6 +276,31 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
       if (runs.active) throw new RunConflictError();
       const { conn, info } = await connect(org);
       const snap = runs.start({ org, conn, info, config: cfg, ...(password ? { password } : {}), fresh: body.fresh === true });
+      return reply.code(202).send({ run: snap });
+    });
+
+    /**
+     * Continue the export in an output folder with the settings it started with (a cold resume after
+     * the UI was closed, or a retry of a partial run), whatever the wizard currently has selected.
+     */
+    api.post('/runs/resume-folder', async (req, reply) => {
+      const body = (req.body ?? {}) as { org?: unknown; outDir?: unknown; password?: unknown };
+      const org = requireString(body.org, 'org');
+      const outDir = requireString(body.outDir, 'The output folder');
+      if (!path.isAbsolute(outDir)) throw new BadRequestError('The output folder must be an absolute path.');
+      const found = inspectResume(outDir);
+      if (!found) throw new BadRequestError('There is no interrupted or partial export in that folder.');
+      let password: string | undefined;
+      if (found.config.encrypt) {
+        password = typeof body.password === 'string' ? body.password : '';
+        if (!password) throw new BadRequestError('This export is encrypted: enter its password.');
+      }
+      if (runs.active) throw new RunConflictError();
+      const { conn, info } = await connect(org);
+      if (info.orgId !== found.orgId) throw new BadRequestError('That export is from a different org.');
+      const verdict = checkResume(found.config, info.orgId);
+      if (!verdict.resumable) throw new BadRequestError(`That export can't be continued: ${verdict.reason ?? 'unknown reason'}`);
+      const snap = runs.start({ org, conn, info, config: found.config, ...(password ? { password } : {}), fresh: false });
       return reply.code(202).send({ run: snap });
     });
 

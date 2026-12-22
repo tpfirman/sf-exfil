@@ -39,6 +39,8 @@ export type Destination = {
   /** Empty = the default name for the writer. */
   baseName: string;
   encrypt: boolean;
+  /** Drop tables and files of objects no longer selected (database outputs). */
+  prune: boolean;
 };
 
 export const DEFAULT_OPTIONS: Options = {
@@ -49,7 +51,7 @@ export const DEFAULT_OPTIONS: Options = {
   files: { enabled: true, latestOnly: true, attachments: true, maxSizeMb: '', includeTypes: '', excludeTypes: '' },
 };
 
-export const DEFAULT_DESTINATION: Destination = { writer: 'duckdb', outDir: '', baseName: '', encrypt: false };
+export const DEFAULT_DESTINATION: Destination = { writer: 'duckdb', outDir: '', baseName: '', encrypt: false, prune: false };
 
 export function parseTypes(s: string): string[] {
   return [...new Set(s.split(/[\s,;]+/).map((t) => t.trim().replace(/^\./, '').toUpperCase()).filter(Boolean))];
@@ -70,6 +72,7 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
     ...(d.outDir.trim() ? { outDir: d.outDir.trim() } : {}),
     ...(d.baseName.trim() ? { baseName: d.baseName.trim() } : {}),
     encrypt: d.encrypt,
+    ...(d.prune && d.writer !== 'csv-zip' ? { prune: true } : {}),
     safetyFloorPct: o.safetyFloorPct,
     files: o.files.enabled
       ? {
@@ -109,6 +112,7 @@ export function fromProfile(p: Profile): { org?: string; selection: Pick<Profile
       outDir: p.outDir ?? '',
       baseName: p.baseName ?? '',
       encrypt: p.encrypt ?? false,
+      prune: p.prune ?? false,
     },
   };
 }

@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { FieldDescribe } from '../discovery/types.js';
 import { ApiError, CancelledError, SfExfilError } from '../errors.js';
@@ -31,6 +32,15 @@ export type FileItem = {
   relPath: string;
   blobPath: string;
 };
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const f = (name: string, type = 'string'): FieldDescribe => ({ name, label: name, type });
 
@@ -213,12 +223,14 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
           return;
         }
         const prev = journal.file(it.id);
-        if (prev?.status === 'done') {
+        const dest = insideDir(outDir, it.relPath);
+        // Skip a finished file only while it is still there (an encrypted output moves files into
+        // its zip, and a resumed partial run must not drop them from the new one).
+        if (prev?.status === 'done' && dest && (await exists(dest))) {
           done++;
           return;
         }
         try {
-          const dest = insideDir(outDir, it.relPath);
           if (!dest) throw new ApiError(400, 'INVALID_PATH', 'The file path would fall outside the output folder.', it.blobPath);
           const r = await downloadBlob(conn, it.blobPath, dest, {
             signal,

@@ -15,7 +15,22 @@ function bytes(n: number): string {
   return `${v.toFixed(v < 10 ? 1 : 0)} ${u[i]}`;
 }
 
-export function ReportStep({ api, run, onNew }: { api: Api; run: RunSnapshot; onNew: () => void }) {
+export function ReportStep({
+  api,
+  run,
+  onNew,
+  onRetry,
+  busy = false,
+  error = null,
+}: {
+  api: Api;
+  run: RunSnapshot;
+  onNew: () => void;
+  /** Re-run a partial export, retrying only what failed. */
+  onRetry?: () => void;
+  busy?: boolean;
+  error?: string | null;
+}) {
   const m = run.result?.manifest;
   const [filter, setFilter] = useState<'all' | 'problems' | 'rows'>('problems');
   const [diag, setDiag] = useState<string | null>(null);
@@ -91,7 +106,31 @@ export function ReportStep({ api, run, onNew }: { api: Api; run: RunSnapshot; on
           {run.result.stopReason}
         </Alert>
       ) : null}
-      {failed ? <Alert kind="error">{failed} object(s) failed. Their errors are listed below; re-running the export retries them.</Alert> : null}
+      {m.run?.retryUntil && status === 'partial' ? (
+        <Alert kind="error" title="Some objects or files failed">
+          <p className="alert-p">
+            {failed ? `${failed} object(s) failed; their errors are listed below. ` : ''}
+            {m.files?.failed ? `${m.files.failed} file(s) failed. ` : ''}
+            Retrying exports only what failed: objects continue after their last good page. Running the same export again before{' '}
+            {new Date(m.run?.retryUntil ?? "").toLocaleString()} does the same; after that it pulls everything again.
+          </p>
+          {onRetry ? (
+            <Button kind="primary" busy={busy} onClick={onRetry}>
+              Retry what failed
+            </Button>
+          ) : null}
+        </Alert>
+      ) : failed ? (
+        <Alert kind="error">{failed} object(s) failed. Their errors are listed below.</Alert>
+      ) : null}
+      {error ? <Alert kind="error">{error}</Alert> : null}
+      {m.run?.resumeNote ? <Alert kind="info" title="Started from scratch">{m.run?.resumeNote}</Alert> : null}
+      {m.pruned?.length || m.prunedFiles ? (
+        <Alert kind="info" title="Removed data of objects no longer selected">
+          {m.pruned?.length ? `Tables: ${m.pruned.join(', ')}. ` : ''}
+          {m.prunedFiles ? `${fmt(m.prunedFiles)} old file(s).` : ''}
+        </Alert>
+      ) : null}
 
       <div className="card">
         <h2>Outputs</h2>

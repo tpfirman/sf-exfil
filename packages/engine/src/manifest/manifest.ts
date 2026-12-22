@@ -35,7 +35,17 @@ export type FilesManifest = {
 export type Manifest = {
   tool: { name: string; version: string };
   org: { orgId: string; instanceUrl: string; username: string; apiVersion: string; isSandbox: boolean };
-  run: { runId: string; startedAt: string; finishedAt: string; status: string; resumed: boolean };
+  run: {
+    runId: string;
+    startedAt: string;
+    finishedAt: string;
+    status: string;
+    resumed: boolean;
+    /** Why an earlier export in the folder was not continued (settings changed, another org, …). */
+    resumeNote?: string;
+    /** Partial runs: re-run the same export before this time to retry only what failed. */
+    retryUntil?: string;
+  };
   options: Omit<RunConfig, 'outDir'>;
   writer: string;
   /** CSV output only: cells that would run as spreadsheet formulas were prefixed with `'`. */
@@ -48,6 +58,10 @@ export type Manifest = {
   objects: ObjectManifest[];
   notExported: Array<{ name: string; reason: string }>;
   files?: FilesManifest;
+  /** Tables dropped because their objects are no longer selected (`prune`). */
+  pruned?: string[];
+  /** Downloaded files deleted because they are no longer part of the export (`prune`). */
+  prunedFiles?: number;
   notes: string[];
 };
 

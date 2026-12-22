@@ -106,10 +106,15 @@ export class RunManager {
     return this.snapshot() as RunSnapshot;
   }
 
-  /** Re-run the paused export with the same settings; the journal picks up where it stopped. */
+  /**
+   * Re-run the paused export with the same settings; the journal picks up where it stopped. A
+   * partial export is re-run the same way, retrying only the objects and files that failed.
+   */
   public resume(): RunSnapshot {
     const r = this.#run;
-    if (!r || r.state !== 'paused') throw new RunStateError('There is no paused export to resume.');
+    const retry = r?.state === 'partial' && r.result?.manifest.run?.retryUntil !== undefined;
+    if (!r || (r.state !== 'paused' && !retry)) throw new RunStateError('There is no paused export to resume.');
+    if (r.config.encrypt && !r.input.password) throw new RunStateError('Start the export again from the Review step to enter its password.');
     this.#launch({ ...r.input, fresh: false }, r.id);
     return this.snapshot() as RunSnapshot;
   }
@@ -149,8 +154,8 @@ export class RunManager {
       .then((result) => {
         if (this.#run !== run) return;
         run.result = { status: result.status, manifest: result.manifest, outputs: result.outputs, ...(result.stopReason ? { stopReason: result.stopReason } : {}) };
-        // A finished run will never resume, so drop the password now.
-        if (result.status !== 'paused') delete run.input.password;
+        // A finished run will never resume, so drop the password now. A partial one may be retried.
+        if (result.status !== 'paused' && !result.manifest.run?.retryUntil) delete run.input.password;
         this.#setState(result.status);
       })
       .catch(async (e: unknown) => {

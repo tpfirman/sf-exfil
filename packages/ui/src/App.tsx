@@ -112,12 +112,14 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
   const profile = useMemo(() => (org && objects ? toProfile(org, objects, selected, options, destination) : null), [org, objects, selected, options, destination]);
   const runActive = run !== null && ACTIVE.has(run.state);
 
-  const start = async (fresh: boolean) => {
+  const start = async (fresh: boolean, folder?: { outDir: string; password?: string }) => {
     if (!org || !profile) return;
     setStarting(true);
     setStartError(null);
     try {
-      const r = await api.startRun(org, profile, destination.encrypt ? password : undefined, fresh);
+      const r = folder
+        ? await api.resumeFolder(org, folder.outDir, folder.password)
+        : await api.startRun(org, profile, destination.encrypt ? password : undefined, fresh);
       lastSeq.current = 0;
       setModel(EMPTY_PROGRESS);
       setRun(r.run);
@@ -218,7 +220,7 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
           />
         ) : null}
         {step === 'review' && org && profile ? (
-          <ReviewStep api={api} org={org} profile={profile} starting={starting} startError={startError} onBack={() => setStep('destination')} onEditOptions={() => setStep('options')} onStart={(f) => void start(f)} />
+          <ReviewStep api={api} org={org} profile={profile} starting={starting} startError={startError} onBack={() => setStep('destination')} onEditOptions={() => setStep('options')} onStart={(f) => void start(f)} onResumeFolder={(outDir, pw) => void start(false, { outDir, ...(pw ? { password: pw } : {}) })} />
         ) : null}
         {step === 'progress' && run ? (
           <ProgressStep
@@ -231,7 +233,21 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
             onReport={() => setStep('report')}
           />
         ) : null}
-        {step === 'report' && run ? <ReportStep api={api} run={run} onNew={() => setStep('org')} /> : null}
+        {step === 'report' && run ? (
+          <ReportStep
+            api={api}
+            run={run}
+            onNew={() => setStep('org')}
+            busy={runBusy}
+            error={runError}
+            onRetry={() => {
+              lastSeq.current = 0;
+              setModel(EMPTY_PROGRESS);
+              setStep('progress');
+              void control(api.resume, true);
+            }}
+          />
+        ) : null}
       </main>
     </div>
   );
