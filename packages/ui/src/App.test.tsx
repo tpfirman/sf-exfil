@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Api } from './api.js';
 import { App } from './App.js';
-import type { OrgObject, PlanSummary, Profile, RunSnapshot, StreamEvent } from './types.js';
+import type { AccessResult, OrgObject, PlanSummary, Profile, RunSnapshot, StreamEvent } from './types.js';
 
 afterEach(cleanup);
 
@@ -46,6 +46,7 @@ function fakeApi() {
     objects: vi.fn(async () => ({ objects: OBJECTS })),
     defaults: vi.fn(async () => ({ outDir: '/home/u/sf-exfil/dev', baseName: 'dev', writer: 'sqlite' })),
     plan: vi.fn(async () => plan),
+    access: vi.fn(async (): Promise<AccessResult> => ({ checked: 1, failures: [], apiCalls: 1, apiEnabled: true, viewAllData: true, ok: true })),
     startRun: vi.fn(async (_org: string, profile: Profile, password?: string) => {
       started.push({ profile, ...(password ? { password } : {}) });
       run = { id: 'r1', org: 'dev', state: 'running', config, startedAt: 'now', lastSeq: 0 };
@@ -132,6 +133,7 @@ describe('UI wizard', () => {
     expect(profile).toMatchObject({ targetOrg: 'dev', preset: 'none', objects: ['Account'], writer: 'sqlite', encrypt: true });
     expect(JSON.stringify(profile)).not.toContain('correct horse');
 
+    await screen.findByText(/All 1 objects can be read/);
     expect(screen.getAllByRole('button', { name: /Start export/ })).toHaveLength(2);
     await act(async () => next(/Start export/));
     await screen.findByRole('heading', { name: 'Report' });
@@ -199,6 +201,45 @@ describe('UI wizard', () => {
     next(/Next: review/);
     await screen.findByText(/This continues an earlier export/);
     screen.getByText(/finished with errors/);
+  });
+
+  it('blocks Start until every selected object can be read', async () => {
+    const { api, raw } = fakeApi();
+    const denied: AccessResult = {
+      checked: 2,
+      failures: [{ object: 'Contact', errorCode: 'INSUFFICIENT_ACCESS', message: 'insufficient access rights on object id' }],
+      apiCalls: 1,
+      apiEnabled: true,
+      viewAllData: true,
+      ok: false,
+    };
+    raw.access.mockResolvedValueOnce(denied).mockResolvedValueOnce(denied);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole('radio', { name: /dev/ }));
+    await screen.findByText(/14,000 of 15,000/);
+    next(/Next: choose data/);
+    await screen.findByText(/objects selected/);
+    next(/Next: options/);
+    next(/Next: destination/);
+    next(/Next: review/);
+
+    await screen.findByText('Fix access before exporting');
+    screen.getByText('INSUFFICIENT_ACCESS');
+    const start = () => screen.getAllByRole('button', { name: /Start export/ }) as HTMLButtonElement[];
+    for (const b of start()) expect(b.disabled).toBe(true);
+
+    // Re-check: still denied.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Re-check' })));
+    await screen.findByText('Fix access before exporting');
+    expect(raw.access).toHaveBeenCalledTimes(2);
+
+    // Leave it out: the plan is made again without Contact, and the next check passes.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Leave out Contact' })));
+    await screen.findByText(/All 1 objects can be read/);
+    const [, profile] = raw.access.mock.calls.at(-1) as unknown as [string, Profile];
+    expect(profile.objects ?? []).not.toContain('Contact');
+    if (profile.preset && profile.preset !== 'none') expect(profile.exclude).toContain('Contact');
+    for (const b of start()) expect(b.disabled).toBe(false);
   });
 
   it('rejoins a run that is already going when the page loads', async () => {

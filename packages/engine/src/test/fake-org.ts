@@ -16,6 +16,8 @@ export type FakeObject = {
   unsortable?: boolean;
   /** Make every SELECT on this object fail with this error. */
   queryError?: { status: number; errorCode: string; message: string };
+  /** Fields a SELECT may not name (as field-level security or a missing licence would refuse). */
+  deniedFields?: string[];
 };
 
 type Job = { id: string; object: string; fields: string[]; state: string; polls: number; createdRecords: FakeRecord[]; deleted: boolean };
@@ -96,16 +98,21 @@ export class FakeOrg {
     return { name, label: name, custom: name.includes('__'), queryable: true, deprecatedAndHidden: false, ...o.global };
   }
 
-  #composite(req: HttpRequest): Response {
+  async #composite(req: HttpRequest): Promise<Response> {
     const { batchRequests } = JSON.parse(req.body ?? '{}') as { batchRequests: Array<{ url: string }> };
-    return this.#ok({
-      hasErrors: false,
-      results: batchRequests.map((b) => {
+    const results = await Promise.all(
+      batchRequests.map(async (b) => {
+        const q = /\/(?:query|queryAll)\?q=([^&]+)/.exec(b.url)?.[1];
+        if (q !== undefined) {
+          const res = this.#query(decodeURIComponent(q.replace(/\+/g, ' ')));
+          return { statusCode: res.status, result: (await res.json()) as unknown };
+        }
         const name = /sobjects\/([^/]+)\/describe/.exec(b.url)?.[1] ?? '';
         const o = this.objects.get(decodeURIComponent(name));
         return o ? { statusCode: 200, result: o.describe } : { statusCode: 404, result: [{ message: 'not found' }] };
       }),
-    });
+    );
+    return this.#ok({ hasErrors: results.some((r) => r.statusCode >= 400), results });
   }
 
   #select(soql: string): { object: FakeObject; fields: string[]; rows: FakeRecord[]; limit?: number } | Response {
@@ -114,6 +121,8 @@ export class FakeOrg {
     const object = this.objects.get(m[2] ?? '');
     if (!object) return this.#ok([{ errorCode: 'INVALID_TYPE', message: `sObject type '${m[2]}' is not supported.` }], 400);
     if (object.queryError) return this.#ok([object.queryError], object.queryError.status);
+    const denied = (m[1] ?? '').split(', ').find((f) => object.deniedFields?.includes(f));
+    if (denied) return this.#ok([{ errorCode: 'INVALID_FIELD', message: `No such column '${denied}' on entity '${object.describe.name}'.` }], 400);
     const preds = whereToPredicates(m[3]);
     const sorted = [...object.records].sort((a, b) => String(a['Id']).localeCompare(String(b['Id'])));
     const rows = sorted.filter((r) => preds.every((p) => p(r)));

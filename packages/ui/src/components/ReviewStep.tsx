@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Api } from '../api.js';
-import type { PlanSummary, Profile } from '../types.js';
+import type { AccessResult, PlanSummary, Profile } from '../types.js';
 import { Alert, Button, errorText, fmt, Loading } from './ui.js';
 
 export function ReviewStep(props: {
@@ -11,6 +11,8 @@ export function ReviewStep(props: {
   startError: string | null;
   onBack: () => void;
   onEditOptions: () => void;
+  /** Leave these objects out of the selection (the plan is then made again). */
+  onExclude: (objects: string[]) => void;
   onStart: (fresh: boolean) => void;
   /** Continue the export in the folder with its own settings. */
   onResumeFolder: (outDir: string, password?: string) => void;
@@ -19,6 +21,9 @@ export function ReviewStep(props: {
   const [plan, setPlan] = useState<PlanSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fresh, setFresh] = useState(false);
+  const [access, setAccess] = useState<AccessResult | null>(null);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [accessRun, setAccessRun] = useState(0);
   const profileKey = JSON.stringify(profile);
 
   useEffect(() => {
@@ -34,6 +39,23 @@ export function ReviewStep(props: {
     };
   }, [api, org, profileKey]);
 
+  // Once the plan is there, check read access to everything it selects; Re-check runs it again.
+  const planned = plan !== null;
+  useEffect(() => {
+    if (!planned) return;
+    let live = true;
+    setAccess(null);
+    setAccessError(null);
+    api.access(org, JSON.parse(profileKey) as Profile).then(
+      (r) => live && setAccess(r),
+      (e: unknown) => live && setAccessError(errorText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, org, profileKey, planned, accessRun]);
+  const accessBlocked = !access?.ok;
+
   const records = plan?.objects.reduce((s, o) => s + (o.estimatedRecords ?? 0), 0) ?? 0;
   const bulk = plan?.objects.filter((o) => o.api === 'bulk').length ?? 0;
   const pct = plan?.budget.pctOfRemaining;
@@ -43,10 +65,11 @@ export function ReviewStep(props: {
         Back
       </Button>
       <span className="actions-right">
+        {plan && accessBlocked ? <span className="field-hint">{access || accessError ? 'Fix access first' : 'Checking access…'}</span> : null}
         <label className="check-inline" title="Ignore an interrupted export in this folder and start over">
           <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /> start over (don't resume)
         </label>
-        <Button kind="primary" disabled={!plan || plan.budgetProblem !== null || plan.objects.length === 0} busy={props.starting} onClick={() => props.onStart(fresh)}>
+        <Button kind="primary" disabled={!plan || plan.budgetProblem !== null || plan.objects.length === 0 || accessBlocked} busy={props.starting} onClick={() => props.onStart(fresh)}>
           Start export
         </Button>
       </span>
@@ -93,6 +116,14 @@ export function ReviewStep(props: {
               </div>
             </dl>
           </div>
+
+          <AccessCard
+            access={access}
+            error={accessError}
+            objects={plan.objects.length}
+            onRecheck={() => setAccessRun((n) => n + 1)}
+            onExclude={(names) => props.onExclude(names)}
+          />
 
           <ResumeBanner plan={plan} fresh={fresh} starting={props.starting} onResumeFolder={props.onResumeFolder} />
 
@@ -211,5 +242,74 @@ function SaveProfile({ api, profile }: { api: Api; profile: Profile }) {
       {state.kind === 'saved' ? <Alert kind="success">{state.msg}</Alert> : null}
       {state.kind === 'error' ? <Alert kind="error">{state.msg}</Alert> : null}
     </div>
+  );
+}
+
+function AccessCard(props: { access: AccessResult | null; error: string | null; objects: number; onRecheck: () => void; onExclude: (objects: string[]) => void }) {
+  const { access, error } = props;
+  const recheck = (
+    <Button kind="ghost" onClick={props.onRecheck} disabled={!access && !error}>
+      Re-check
+    </Button>
+  );
+  if (error) {
+    return (
+      <Alert kind="error" title="Could not check access">
+        <p>{error}</p>
+        <p>The export can start once a check succeeds.</p>
+        {recheck}
+      </Alert>
+    );
+  }
+  if (!access) return <Loading>Checking read access to {fmt(props.objects)} objects (about {fmt(Math.ceil(props.objects / 25))} API calls)…</Loading>;
+  if (access.ok) {
+    return (
+      <div className="card access-ok">
+        <p>
+          All {fmt(access.checked)} objects can be read ({fmt(access.apiCalls)} API calls).
+          {access.viewAllData === false ? ' Without "View All Data", sharing rules still decide which records you get.' : ''}
+        </p>
+        {recheck}
+      </div>
+    );
+  }
+  const names = access.failures.map((f) => f.object);
+  return (
+    <Alert kind="error" title="Fix access before exporting">
+      {access.apiEnabled === false ? <p>Your user lacks "API Enabled", so no data can be read. Ask an admin to grant it, then re-check.</p> : null}
+      {access.failures.length > 0 ? (
+        <>
+          <p>
+            {fmt(access.failures.length)} of {fmt(access.checked)} objects can't be read with your permissions. Grant access in Salesforce and re-check, or leave them out.
+          </p>
+          <table className="access-failures">
+            <thead>
+              <tr>
+                <th>Object</th>
+                <th>Error</th>
+                <th>Message</th>
+              </tr>
+            </thead>
+            <tbody>
+              {access.failures.map((f) => (
+                <tr key={f.object}>
+                  <td className="mono">{f.object}</td>
+                  <td className="mono">{f.errorCode}</td>
+                  <td>{f.message}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ) : null}
+      <div className="actions">
+        {recheck}
+        {names.length > 0 ? (
+          <Button kind="ghost" onClick={() => props.onExclude(names)}>
+            Leave out {names.length === 1 ? names[0] : `these ${fmt(names.length)} objects`}
+          </Button>
+        ) : null}
+      </div>
+    </Alert>
   );
 }

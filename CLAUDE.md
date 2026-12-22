@@ -204,6 +204,7 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
 - `planExport(cfg, deps)` (engine) is the Review screen's data, and `runExport` calls it. `checkBudget`'s verdict comes back as `budgetProblem`.
 - `listOrgs()` (engine/auth) maps `AuthInfo.listAllAuthorizations()` field by field. That call returns access tokens, and the test checks none leak.
 - Static files: `@fastify/static` registers the files that exist at startup. Client routes (no file extension) get `index.html`, and a missing asset is a 404. Rebuilding the UI means restarting the server.
+- `POST /api/orgs/:org/access` (Review's access check, blocks Start): plans the profile, then `checkAccess` (`discovery/access.ts`) probes each plan's own SOQL with `LIMIT 1` in composite batches of 25 (`COUNT()` when the query is too long for a URL). Failures and missing API Enabled give `ok: false`.
 - The objects endpoint adds `exportable` (the engine's `isExportable`), because the browser can't import engine runtime code.
 - Visual check: `flatpak run org.chromium.Chromium --headless=new --remote-debugging-port=…`, driven over the DevTools protocol (Node 22 has `WebSocket`). Don't `pkill -f` a pattern that also appears in your own command line.
 

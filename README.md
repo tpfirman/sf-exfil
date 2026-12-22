@@ -56,6 +56,8 @@ The UI walks through choosing an org (or logging in to a new one), choosing obje
 - The link that opens your browser works only once. If you close the tab, open the link printed in the terminal.
 - Press Ctrl+C to stop. A running export pauses first and can be resumed later.
 
+Before an export starts, the Review step checks that you can read everything selected. It runs each object's export query once with `LIMIT 1` (25 objects per API call), so missing object or field permissions show up there, not halfway through a run. **Start export** stays blocked until every object passes. Grant access in Salesforce and press **Re-check**, or leave the failing objects out.
+
 ### Command line
 
 ```sh

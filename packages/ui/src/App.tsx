@@ -220,7 +220,7 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
           />
         ) : null}
         {step === 'review' && org && profile ? (
-          <ReviewStep api={api} org={org} profile={profile} starting={starting} startError={startError} onBack={() => setStep('destination')} onEditOptions={() => setStep('options')} onStart={(f) => void start(f)} onResumeFolder={(outDir, pw) => void start(false, { outDir, ...(pw ? { password: pw } : {}) })} />
+          <ReviewStep api={api} org={org} profile={profile} starting={starting} startError={startError} onBack={() => setStep('destination')} onEditOptions={() => setStep('options')} onExclude={(names) => setSelected((s) => new Set([...s].filter((n) => !names.includes(n))))} onStart={(f) => void start(f)} onResumeFolder={(outDir, pw) => void start(false, { outDir, ...(pw ? { password: pw } : {}) })} />
         ) : null}
         {step === 'progress' && run ? (
           <ProgressStep

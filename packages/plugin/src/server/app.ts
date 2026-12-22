@@ -5,6 +5,7 @@ import fastifyStatic from '@fastify/static';
 import {
   ApiLimitError,
   AuthError,
+  checkAccess,
   checkPermissions,
   checkResume,
   inspectResume,
@@ -259,6 +260,25 @@ export function createApp(deps: ServerDeps): { app: FastifyInstance; runs: RunMa
           permissions: p.perms ?? null,
           apiRequests: p.limits.DailyApiRequests ?? null,
           resume: resumeInfo(checkResume(cfg, info.orgId), info.orgId),
+        };
+      });
+    });
+
+    // Read access to everything the plan selects: the export's own queries, LIMIT 1, 25 per call.
+    api.post('/orgs/:org/access', async (req) => {
+      const org = requireString((req.params as { org?: unknown }).org, 'org');
+      const cfg = toConfig(org, ((req.body ?? {}) as { profile?: unknown }).profile);
+      return withConn(org, async ({ conn, info }) => {
+        const p = await planExport(cfg, { conn, org: info, ...(deps.cacheDir ? { cacheDir: deps.cacheDir } : {}), ...(deps.tuning ? { tuning: deps.tuning } : {}) });
+        const r = await checkAccess(conn, p.plans);
+        const apiEnabled = p.perms?.apiEnabled ?? null;
+        return {
+          checked: r.checked,
+          failures: r.failures,
+          apiCalls: r.apiCalls,
+          apiEnabled,
+          viewAllData: p.perms?.viewAllData ?? null,
+          ok: r.failures.length === 0 && apiEnabled !== false,
         };
       });
     });

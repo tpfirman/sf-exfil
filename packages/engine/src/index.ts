@@ -8,6 +8,7 @@ export { withRetry, isRetryable, type RetryOptions } from './http/retry.js';
 export * from './discovery/types.js';
 export { classifyObject, classifyAll, namespaceOf, REGISTRY, type Registry } from './discovery/classify.js';
 export { describeGlobal, describeObjects, approximateCounts, type DescribeResult } from './discovery/describe.js';
+export { checkAccess, probeSoql, type AccessCheck, type AccessFailure } from './discovery/access.js';
 export { discover, selectPreset, isExportable, type DiscoveredObject, type SelectionPreset } from './discovery/discover.js';
 export { DescribeCache } from './discovery/cache.js';
 export { checkPermissions, type PermissionCheck } from './discovery/preflight.js';
