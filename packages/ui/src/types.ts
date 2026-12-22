@@ -1,6 +1,7 @@
 import type {
   BudgetEstimate,
   DiscoveredObject,
+  HistoryRule,
   LogLevel,
   LogRecord,
   LogSetting,
@@ -13,7 +14,7 @@ import type {
   RunEvent,
 } from '@sf-exfil/engine';
 
-export type { DiscoveredObject, LogLevel, LogRecord, LogSetting, Manifest, OrgInfo, OrgSummary, PermissionCheck, Profile, RunConfig, RunEvent };
+export type { DiscoveredObject, HistoryRule, LogLevel, LogRecord, LogSetting, Manifest, OrgInfo, OrgSummary, PermissionCheck, Profile, RunConfig, RunEvent };
 
 export type Limit = { Max: number; Remaining: number };
 

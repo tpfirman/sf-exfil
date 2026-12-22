@@ -1,4 +1,4 @@
-import type { SelectionPreset } from '../discovery/discover.js';
+import type { HistoryRule, SelectionPreset } from '../discovery/discover.js';
 import type { LogSetting } from '../log/logger.js';
 import type { ColumnMode, WriterId } from '../writers/types.js';
 
@@ -43,6 +43,11 @@ export type RunConfig = {
   preset?: SelectionPreset;
   /** Objects to drop from the selection. */
   exclude?: string[];
+  /**
+   * Field history objects: `preset` (default) selects them like any other object, `selected` only
+   * those of the other selected objects, `none` none.
+   */
+  history?: HistoryRule;
   includeDeleted?: boolean;
   includeFormula?: boolean;
   columnMode?: ColumnMode;

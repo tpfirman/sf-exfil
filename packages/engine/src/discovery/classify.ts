@@ -14,6 +14,8 @@ export type Registry = {
   historyNotBusiness: string[];
   /** Objects that can only be queried filtered on another object's IDs. */
   drivenBy: Record<string, { keyObject: string; field: string; batch: number }>;
+  /** History objects whose parent the name patterns get wrong. */
+  historyParents: Record<string, string[]>;
   systemObjects: string[];
 };
 
@@ -32,6 +34,7 @@ export const REGISTRY: Registry = {
   systemSuffixes: registryJson.systemSuffixes,
   historyNotBusiness: registryJson.historyNotBusiness,
   drivenBy: stripComments(registryJson.drivenBy as unknown as Record<string, { keyObject: string; field: string; batch: number }>),
+  historyParents: stripComments(registryJson.historyParents as unknown as Record<string, string[]>),
   systemObjects: registryJson.systemObjects,
 };
 
@@ -96,6 +99,34 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
   return out('standard', true, filesNote);
 }
 
+/**
+ * The object(s) a field history object records changes of, worked out from its name and accepted
+ * only when that object exists in the org: `XFieldHistory` and `XHistory` → `X`, `X__History` →
+ * `X__c` (namespaced too). The registry covers the exceptions (ActivityFieldHistory → Task, Event).
+ */
+export function historyParent(name: string, exists: (n: string) => boolean, reg: Registry = REGISTRY): string[] | undefined {
+  const listed = reg.historyParents[name];
+  if (listed) {
+    const found = listed.filter(exists);
+    return found.length > 0 ? found : undefined;
+  }
+  const candidates: string[] = [];
+  if (name.endsWith('__History')) candidates.push(`${name.slice(0, -'__History'.length)}__c`);
+  else {
+    if (name.endsWith('FieldHistory')) candidates.push(name.slice(0, -'FieldHistory'.length));
+    if (name.endsWith('History')) candidates.push(name.slice(0, -'History'.length));
+  }
+  const parent = candidates.find((c) => c.length > 0 && exists(c));
+  return parent ? [parent] : undefined;
+}
+
 export function classifyAll(objects: GlobalSObject[], reg: Registry = REGISTRY): ClassifiedObject[] {
-  return objects.map((o) => classifyObject(o, reg)).sort((a, b) => a.name.localeCompare(b.name));
+  const all = objects.map((o) => classifyObject(o, reg));
+  const names = new Set(all.map((o) => o.name));
+  for (const o of all) {
+    if (o.category !== 'history') continue;
+    const parents = historyParent(o.name, (n) => names.has(n), reg);
+    if (parents) o.historyOf = parents;
+  }
+  return all.sort((a, b) => a.name.localeCompare(b.name));
 }

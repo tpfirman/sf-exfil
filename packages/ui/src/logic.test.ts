@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createApi, parseBlock } from './api.js';
-import { MIN_PASSWORD_LENGTH as ENGINE_MIN } from '@sf-exfil/engine';
+import { applyHistoryRule as engineHistoryRule, MIN_PASSWORD_LENGTH as ENGINE_MIN } from '@sf-exfil/engine';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from './components/DestinationStep.js';
 import { EMPTY_PROGRESS, MAX_LOG_LINES, reduceEvent, reduceEventAt, sinceActivity, summarise } from './progress.js';
-import { presetNames, profileSelection, selectionFromProfile } from './selection.js';
+import { applyHistoryRule, presetNames, profileSelection, selectionFromProfile } from './selection.js';
 import { bootSession, SESSION_KEY } from './session.js';
 import type { OrgObject, StreamEvent } from './types.js';
 import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, parseTypes, toProfile } from './wizard.js';
@@ -25,6 +25,30 @@ const OBJECTS: OrgObject[] = [
   obj('AccountShare', { category: 'system', businessDefault: false }),
   obj('UserRecordAccess', { category: 'unsupported', businessDefault: false, exportable: false }),
 ];
+
+const WITH_HISTORY: OrgObject[] = [
+  ...OBJECTS,
+  obj('AccountHistory', { category: 'history', historyOf: ['Account'] }),
+  obj('Invoice__History', { category: 'history', historyOf: ['Invoice__c'] }),
+  obj('OrphanHistory', { category: 'history' }),
+];
+
+describe('field history rule', () => {
+  it.each([
+    ['preset', ['Account', 'Invoice__History']],
+    ['selected', ['Account', 'Invoice__History', 'OrphanHistory']],
+    ['selected', ['Contact']],
+    ['none', ['Account', 'AccountHistory']],
+  ] as const)('matches the engine for %s on %j', (rule, sel) => {
+    expect([...applyHistoryRule(WITH_HISTORY, sel, rule)].sort()).toEqual([...engineHistoryRule(WITH_HISTORY, sel, rule)].sort());
+  });
+
+  it('applies the rule when reading a profile, and leaves history objects out of the saved one', () => {
+    const sel = selectionFromProfile(WITH_HISTORY, { preset: 'business', history: 'selected', exclude: ['Invoice__c'] });
+    expect([...sel].sort()).toEqual(['Account', 'AccountHistory', 'Contact']);
+    expect(profileSelection(WITH_HISTORY, sel, 'selected')).toEqual({ preset: 'business', exclude: ['Invoice__c'], history: 'selected' });
+  });
+});
 
 describe('selection', () => {
   it('applies presets the way the engine does', () => {

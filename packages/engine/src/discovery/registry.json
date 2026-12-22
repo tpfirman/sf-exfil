@@ -110,6 +110,10 @@
     "$comment": "Objects Salesforce only lets you query filtered on another object's IDs. They are read in batches of `batch` key IDs (field IN (...)).",
     "ContentDocumentLink": { "keyObject": "ContentDocument", "field": "ContentDocumentId", "batch": 200 }
   },
+  "historyParents": {
+    "$comment": "History objects whose parent the name patterns (XFieldHistory, X__History, XHistory) get wrong. Values list the parent object(s).",
+    "ActivityFieldHistory": ["Task", "Event"]
+  },
   "systemObjects": [
     "ActiveFeatureLicenseMetric",
     "ActivePermSetLicenseMetric",

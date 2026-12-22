@@ -61,6 +61,19 @@ describe('allowlist: permitted reads', () => {
       path: `${V}/query?q=${encodeURIComponent("SELECT Id, LinkedEntityId FROM ContentDocumentLink WHERE ContentDocumentId IN ('069000000000001AAA', '069000000000002AAA')")}`,
     }));
 
+  it('composite batch of COUNT() queries', () =>
+    allowed({
+      method: 'POST',
+      path: `${V}/composite/batch`,
+      body: j({
+        haltOnError: false,
+        batchRequests: [
+          { method: 'GET', url: `${V}/query?q=${encodeURIComponent('SELECT COUNT() FROM Account')}` },
+          { method: 'GET', url: `${V}/queryAll?q=${encodeURIComponent("SELECT COUNT() FROM Task WHERE Subject = 'FOR UPDATE'")}` },
+        ],
+      }),
+    }));
+
   it('composite batch of GETs', () =>
     allowed({
       method: 'POST',
@@ -180,6 +193,14 @@ describe('allowlist: every write path is blocked', () => {
     ['ContentDocumentLink create', { method: 'POST', path: `${V}/sobjects/ContentDocumentLink`, body: j({ ContentDocumentId: '069000000000001AAA', LinkedEntityId: '001000000000001AAA' }) }],
     ['ContentDocumentLink update', { method: 'PATCH', path: `${V}/sobjects/ContentDocumentLink/06A000000000001AAA`, body: j({ ShareType: 'C' }) }],
     ['ContentDocumentLink delete', { method: 'DELETE', path: `${V}/sobjects/ContentDocumentLink/06A000000000001AAA` }],
+    [
+      'composite COUNT() FOR UPDATE',
+      {
+        method: 'POST',
+        path: `${V}/composite/batch`,
+        body: j({ batchRequests: [{ method: 'GET', url: `${V}/query?q=${encodeURIComponent('SELECT COUNT() FROM Account FOR UPDATE')}` }] }),
+      },
+    ],
     ['SOQL FOR UPDATE', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account FOR UPDATE')}` }],
     ['SOQL clause after a literal', { method: 'GET', path: `${V}/query?q=${encodeURIComponent("SELECT Id FROM Account WHERE Name = 'it\\'s' FOR VIEW")}` }],
     ['SOQL clause with + spaces', { method: 'GET', path: `${V}/query?q=SELECT+Id+FROM+Account+FOR+VIEW` }],

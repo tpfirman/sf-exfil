@@ -55,6 +55,10 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     preset: Flags.string({ options: ['business', 'everything', 'none'], summary: 'Quick-select objects ("business" = all business data, "none" = only --objects).' }),
     objects: Flags.string({ multiple: true, delimiter: ',', summary: 'Object API names to export.' }),
     exclude: Flags.string({ multiple: true, delimiter: ',', summary: 'Object API names to leave out.' }),
+    history: Flags.string({
+      options: ['preset', 'selected', 'none'],
+      summary: 'Field history objects: "preset" selects them like any other object (default), "selected" only for the selected objects, "none" none.',
+    }),
     writer: Flags.string({ char: 'w', options: ['duckdb', 'sqlite', 'csv-zip'], summary: 'Output format (default duckdb).' }),
     'output-dir': Flags.directory({ char: 'd', summary: 'Output folder (default ~/sf-exfil/<alias>).' }),
     'base-name': Flags.string({ summary: 'Output file name without extension.' }),
@@ -70,7 +74,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     resume: Flags.directory({
       exists: true,
       summary: 'Continue the export in this output folder, with the settings it started with.',
-      exclusive: ['profile', 'preset', 'objects', 'exclude', 'writer', 'output-dir', 'base-name', 'encrypt', 'include-deleted', 'text-columns', 'files', 'files-scope', 'prune'],
+      exclusive: ['profile', 'preset', 'objects', 'exclude', 'history', 'writer', 'output-dir', 'base-name', 'encrypt', 'include-deleted', 'text-columns', 'files', 'files-scope', 'prune'],
     }),
     prune: Flags.boolean({ summary: 'Drop tables and downloaded files left from earlier runs for objects no longer selected (database outputs).' }),
     verbose: Flags.boolean({ summary: 'Show every object start and page, and the run log from info up (default: warnings and errors).' }),
@@ -107,6 +111,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
       preset?: 'business' | 'everything' | 'none';
       objects?: string[];
       exclude?: string[];
+      history?: 'preset' | 'selected' | 'none';
       writer?: 'duckdb' | 'sqlite' | 'csv-zip';
       'output-dir'?: string;
       'base-name'?: string;
@@ -123,6 +128,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     if (f.preset) profile.preset = f.preset;
     if (f.objects?.length) profile.objects = f.objects;
     if (f.exclude?.length) profile.exclude = f.exclude;
+    if (f.history) profile.history = f.history;
     if (f.writer) profile.writer = f.writer;
     if (f['output-dir']) profile.outDir = f['output-dir'];
     if (f['base-name']) profile.baseName = f['base-name'];

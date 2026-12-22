@@ -74,4 +74,6 @@ export type ClassifiedObject = {
   note?: string;
   /** Read in batches filtered on another object's IDs (registry `drivenBy`), never with Bulk. */
   drivenBy?: { keyObject: string; field: string; batch: number };
+  /** For a field history object: the object(s) whose changes it records, when they could be told. */
+  historyOf?: string[];
 };

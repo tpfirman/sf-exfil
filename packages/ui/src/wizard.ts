@@ -1,5 +1,5 @@
 import { profileSelection } from './selection.js';
-import type { LogSetting, OrgObject, Profile } from './types.js';
+import type { HistoryRule, LogSetting, OrgObject, Profile } from './types.js';
 
 export type Step = 'org' | 'data' | 'options' | 'destination' | 'review' | 'progress' | 'report';
 
@@ -20,6 +20,8 @@ export type Options = {
   includeFormula: boolean;
   columnMode: 'typed' | 'text';
   safetyFloorPct: number;
+  /** Which field history objects are exported (chosen on the Choose data step). */
+  history: HistoryRule;
   /** The run log's level (`~/.sf-exfil/logs/<alias>/`); debug also shows request lines in the live console. */
   logLevel: LogSetting;
   files: {
@@ -52,6 +54,7 @@ export const DEFAULT_OPTIONS: Options = {
   includeFormula: true,
   columnMode: 'typed',
   safetyFloorPct: 20,
+  history: 'preset',
   logLevel: 'info',
   files: { enabled: true, scope: 'all', latestOnly: true, attachments: true, maxSizeMb: '', includeTypes: '', excludeTypes: '' },
 };
@@ -69,7 +72,7 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
   const exc = parseTypes(o.files.excludeTypes);
   return {
     targetOrg: org,
-    ...profileSelection(objects, selected),
+    ...profileSelection(objects, selected, o.history),
     includeDeleted: o.includeDeleted,
     includeFormula: o.includeFormula,
     columnMode: o.columnMode,
@@ -95,16 +98,22 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
 }
 
 /** Wizard state from a saved profile (selection is resolved once the org's objects are loaded). */
-export function fromProfile(p: Profile): { org?: string; selection: Pick<Profile, 'preset' | 'objects' | 'exclude'>; options: Options; destination: Destination } {
+export function fromProfile(p: Profile): { org?: string; selection: Pick<Profile, 'preset' | 'objects' | 'exclude' | 'history'>; options: Options; destination: Destination } {
   const f = p.files;
   return {
     ...(p.targetOrg ? { org: p.targetOrg } : {}),
-    selection: { ...(p.preset ? { preset: p.preset } : {}), ...(p.objects ? { objects: p.objects } : {}), ...(p.exclude ? { exclude: p.exclude } : {}) },
+    selection: {
+      ...(p.preset ? { preset: p.preset } : {}),
+      ...(p.objects ? { objects: p.objects } : {}),
+      ...(p.exclude ? { exclude: p.exclude } : {}),
+      ...(p.history ? { history: p.history } : {}),
+    },
     options: {
       includeDeleted: p.includeDeleted ?? DEFAULT_OPTIONS.includeDeleted,
       includeFormula: p.includeFormula ?? DEFAULT_OPTIONS.includeFormula,
       columnMode: p.columnMode ?? DEFAULT_OPTIONS.columnMode,
       safetyFloorPct: p.safetyFloorPct ?? DEFAULT_OPTIONS.safetyFloorPct,
+      history: p.history ?? DEFAULT_OPTIONS.history,
       logLevel: p.logging?.level ?? DEFAULT_OPTIONS.logLevel,
       files: {
         enabled: f?.enabled ?? true,

@@ -1,7 +1,26 @@
-import type { OrgObject, Profile } from './types.js';
+import type { HistoryRule, OrgObject, Profile } from './types.js';
 
 export type Preset = 'business' | 'everything' | 'none';
-type Selection = Pick<Profile, 'preset' | 'objects' | 'exclude'>;
+type Selection = Pick<Profile, 'preset' | 'objects' | 'exclude' | 'history'>;
+
+/**
+ * A copy of the engine's `applyHistoryRule` (the UI can't import engine code; a test runs both on
+ * the same cases). `selected`: only the history of the other selected objects; `none`: no history.
+ */
+export function applyHistoryRule(
+  objects: Array<Pick<OrgObject, 'name' | 'category' | 'historyOf'>>,
+  selected: Iterable<string>,
+  rule: HistoryRule,
+): Set<string> {
+  const out = new Set(selected);
+  if (rule === 'preset') return out;
+  const history = objects.filter((o) => o.category === 'history');
+  for (const h of history) out.delete(h.name);
+  if (rule === 'selected') {
+    for (const h of history) if (h.historyOf?.some((p) => out.has(p))) out.add(h.name);
+  }
+  return out;
+}
 
 export function presetNames(objects: OrgObject[], preset: Preset): Set<string> {
   if (preset === 'none') return new Set();
@@ -20,14 +39,24 @@ export function selectionFromProfile(objects: OrgObject[], p: Selection): Set<st
     const o = byLower.get(n.toLowerCase());
     if (o) out.delete(o.name);
   }
-  return out;
+  return applyHistoryRule(objects.filter((o) => o.exportable), out, p.history ?? 'preset');
 }
 
 /**
  * The most compact profile for a selection: a preset plus additions/exclusions when that is shorter
  * than listing every object. A preset-based profile also picks up objects added to the org later.
  */
-export function profileSelection(objects: OrgObject[], selected: Set<string>): Required<Pick<Profile, 'preset'>> & Selection {
+export function profileSelection(objects: OrgObject[], selectedIn: Set<string>, history: HistoryRule = 'preset'): Required<Pick<Profile, 'preset'>> & Selection {
+  // Under a history rule the engine decides the history objects, so the profile doesn't list them.
+  if (history !== 'preset') {
+    const isHistory = new Set(objects.filter((o) => o.category === 'history').map((o) => o.name));
+    const rest = profileSelection(
+      objects.filter((o) => !isHistory.has(o.name)),
+      new Set([...selectedIn].filter((n) => !isHistory.has(n))),
+    );
+    return { ...rest, history };
+  }
+  const selected = selectedIn;
   const candidates = (['business', 'everything'] as const).map((preset) => {
     const base = presetNames(objects, preset);
     const add = [...selected].filter((n) => !base.has(n)).sort();

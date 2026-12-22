@@ -10,6 +10,32 @@ export type DiscoveredObject = ClassifiedObject & {
 
 export type SelectionPreset = 'business' | 'everything' | 'none';
 
+/**
+ * Which field history objects an export includes: `preset` selects them like any other object;
+ * `selected` only the history of the other objects selected; `none` none at all.
+ */
+export type HistoryRule = 'preset' | 'selected' | 'none';
+
+/**
+ * Apply a history rule to a selection. With `selected` or `none`, history objects in the selection
+ * are dropped first; `selected` then adds the history object of each selected non-history object.
+ * The UI keeps a copy of this (it can't import engine code); a test checks they agree.
+ */
+export function applyHistoryRule(
+  objects: Array<Pick<ClassifiedObject, 'name' | 'category' | 'historyOf'>>,
+  selected: Iterable<string>,
+  rule: HistoryRule,
+): Set<string> {
+  const out = new Set(selected);
+  if (rule === 'preset') return out;
+  const history = objects.filter((o) => o.category === 'history');
+  for (const h of history) out.delete(h.name);
+  if (rule === 'selected') {
+    for (const h of history) if (h.historyOf?.some((p) => out.has(p))) out.add(h.name);
+  }
+  return out;
+}
+
 /** describeGlobal → classify → approximate counts. Costs 1 + ceil(n/≈200) API calls. */
 export async function discover(
   conn: SafeConnection,
