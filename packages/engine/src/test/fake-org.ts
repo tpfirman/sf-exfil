@@ -190,10 +190,11 @@ function literal(v: string): string | number | boolean {
   const t = v.trim();
   if (t === 'true' || t === 'false') return t === 'true';
   if (/^'.*'$/.test(t)) return t.slice(1, -1).replace(/\\'/g, "'");
+  if (/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(t)) return t; // datetime literal; compared as ISO text
   return Number(t);
 }
 
-/** Tiny WHERE evaluator for the clauses sf-exfil generates: =, >, <=, IN, NOT IN joined by AND. */
+/** Tiny WHERE evaluator for the clauses sf-exfil generates: =, >, >=, <=, IN, NOT IN joined by AND. */
 export function whereToPredicates(where: string | undefined): Pred[] {
   if (!where) return [];
   return where.split(' AND ').map((raw): Pred => {
@@ -211,13 +212,13 @@ export function whereToPredicates(where: string | undefined): Pred[] {
       const vals = (inm[2] ?? '').split(',').map((x) => String(literal(x)).toUpperCase());
       return (r) => vals.includes(String(r[inm[1] ?? ''] ?? '').toUpperCase()) !== negate;
     }
-    const m = /^(\w+) (=|>|<=) (.+)$/.exec(c);
+    const m = /^(\w+) (=|>=|>|<=) (.+)$/.exec(c);
     if (!m) return () => true; // unknown clause (e.g. registry filters) — ignore in the fake
     const [, field = '', op, v = ''] = m;
     const want = literal(v);
     return (r) => {
       const got = r[field];
-      const ok = op === '=' ? got === want : op === '>' ? String(got) > String(want) : Number(got) <= Number(want);
+      const ok = op === '=' ? got === want : op === '>' ? String(got) > String(want) : op === '>=' ? String(got) >= String(want) : Number(got) <= Number(want);
       return ok !== negate;
     };
   });

@@ -6,7 +6,7 @@ import { EMPTY_PROGRESS, MAX_LOG_LINES, reduceEvent, reduceEventAt, sinceActivit
 import { presetNames, profileSelection, selectionFromProfile } from './selection.js';
 import { bootSession, SESSION_KEY } from './session.js';
 import type { OrgObject, StreamEvent } from './types.js';
-import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, parseTypes, toProfile } from './wizard.js';
+import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, modifiedSinceValue, parseTypes, toProfile } from './wizard.js';
 
 const obj = (name: string, over: Partial<OrgObject> = {}): OrgObject => ({
   name,
@@ -86,6 +86,19 @@ describe('wizard ⇄ profile', () => {
     expect(p.logging).toEqual({ level: 'debug' });
     expect(fromProfile(p).options.logLevel).toBe('debug');
     expect(fromProfile({}).options.logLevel).toBe('info');
+  });
+
+  it('saves "modified since" as a date or a period, and only when complete', () => {
+    const sel = new Set(['Account']);
+    const with_ = (modified: typeof DEFAULT_OPTIONS.modified) => toProfile('dev', OBJECTS, sel, { ...DEFAULT_OPTIONS, modified }, DEFAULT_DESTINATION);
+    expect(with_(DEFAULT_OPTIONS.modified).modifiedSince).toBeUndefined();
+    expect(with_({ ...DEFAULT_OPTIONS.modified, mode: 'date', date: '2024-01-01' }).modifiedSince).toBe('2024-01-01');
+    expect(with_({ ...DEFAULT_OPTIONS.modified, mode: 'relative', amount: '18', unit: 'm' }).modifiedSince).toBe('18m');
+    expect(modifiedSinceValue({ ...DEFAULT_OPTIONS.modified, mode: 'relative', amount: '0' })).toBeUndefined();
+    expect(modifiedSinceValue({ ...DEFAULT_OPTIONS.modified, mode: 'date', date: '' })).toBeUndefined();
+    expect(fromProfile({ modifiedSince: '2y' }).options.modified).toMatchObject({ mode: 'relative', amount: '2', unit: 'y' });
+    expect(fromProfile({ modifiedSince: '2024-01-01' }).options.modified).toMatchObject({ mode: 'date', date: '2024-01-01' });
+    expect(fromProfile({}).options.modified.mode).toBe('off');
   });
 
   it('turns files off cleanly and parses type lists', () => {

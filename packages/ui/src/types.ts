@@ -33,6 +33,8 @@ export type PlannedObject = {
   estimatedRecords: number | null;
   fields: number;
   skippedFields: number;
+  /** Set when a "modified since" cut-off can't apply (no date field): exported in full. */
+  cutoffNote?: string;
 };
 
 export type PlanSummary = {
@@ -42,6 +44,8 @@ export type PlanSummary = {
   budget: BudgetEstimate;
   warnings: string[];
   budgetProblem: string | null;
+  /** The "modified since" cut-off, resolved by the engine. */
+  cutoff: { value: string; at: string; source: 'fixed' | 'relative' } | null;
   permissions: PermissionCheck | null;
   apiRequests: Limit | null;
   resume: ResumeInfo;

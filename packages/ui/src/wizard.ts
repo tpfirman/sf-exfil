@@ -22,6 +22,8 @@ export type Options = {
   safetyFloorPct: number;
   /** The run log's level (`~/.sf-exfil/logs/<alias>/`); debug also shows request lines in the live console. */
   logLevel: LogSetting;
+  /** Only records modified since a date or within a recent period. */
+  modified: ModifiedSince;
   files: {
     enabled: boolean;
     latestOnly: boolean;
@@ -33,6 +35,24 @@ export type Options = {
     excludeTypes: string;
   };
 };
+
+export type ModifiedSince = { mode: 'off' | 'date' | 'relative'; date: string; amount: string; unit: 'd' | 'm' | 'y' };
+
+export const MODIFIED_OFF: ModifiedSince = { mode: 'off', date: '', amount: '12', unit: 'm' };
+
+/** The profile's `modifiedSince` value, '' when off, or undefined when the input is incomplete. */
+export function modifiedSinceValue(m: ModifiedSince): string | undefined {
+  if (m.mode === 'off') return '';
+  if (m.mode === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(m.date) ? m.date : undefined;
+  return /^[1-9]\d{0,4}$/.test(m.amount.trim()) ? `${m.amount.trim()}${m.unit}` : undefined;
+}
+
+export function modifiedFromValue(v: string | undefined): ModifiedSince {
+  if (!v) return MODIFIED_OFF;
+  const rel = /^(\d+)([dmy])$/.exec(v);
+  if (rel) return { ...MODIFIED_OFF, mode: 'relative', amount: rel[1] ?? '', unit: (rel[2] ?? 'm') as ModifiedSince['unit'] };
+  return { ...MODIFIED_OFF, mode: 'date', date: v.slice(0, 10) };
+}
 
 export type Destination = {
   writer: Writer;
@@ -51,6 +71,7 @@ export const DEFAULT_OPTIONS: Options = {
   columnMode: 'typed',
   safetyFloorPct: 20,
   logLevel: 'info',
+  modified: MODIFIED_OFF,
   files: { enabled: true, latestOnly: true, attachments: true, maxSizeMb: '', includeTypes: '', excludeTypes: '' },
 };
 
@@ -77,6 +98,7 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
     encrypt: d.encrypt,
     ...(d.prune && d.writer !== 'csv-zip' ? { prune: true } : {}),
     safetyFloorPct: o.safetyFloorPct,
+    ...(modifiedSinceValue(o.modified) ? { modifiedSince: modifiedSinceValue(o.modified) } : {}),
     ...(o.logLevel !== 'info' ? { logging: { level: o.logLevel } } : {}),
     files: o.files.enabled
       ? {
@@ -103,6 +125,7 @@ export function fromProfile(p: Profile): { org?: string; selection: Pick<Profile
       columnMode: p.columnMode ?? DEFAULT_OPTIONS.columnMode,
       safetyFloorPct: p.safetyFloorPct ?? DEFAULT_OPTIONS.safetyFloorPct,
       logLevel: p.logging?.level ?? DEFAULT_OPTIONS.logLevel,
+      modified: modifiedFromValue(p.modifiedSince),
       files: {
         enabled: f?.enabled ?? true,
         latestOnly: f?.latestOnly ?? true,

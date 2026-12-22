@@ -93,6 +93,7 @@ describe('contentVersionFilter', () => {
     expect(contentVersionFilter({ enabled: true, maxSizeBytes: 1000, includeTypes: ['pdf'], excludeTypes: ["x'y"] })).toBe(
       "IsLatest = true AND ContentSize <= 1000 AND FileType IN ('PDF') AND (NOT FileType IN ('X\\'Y'))",
     );
+    expect(contentVersionFilter({ enabled: true }, new Date('2026-01-01T00:00:00Z'))).toBe('LastModifiedDate >= 2026-01-01T00:00:00Z AND IsLatest = true');
   });
 });
 

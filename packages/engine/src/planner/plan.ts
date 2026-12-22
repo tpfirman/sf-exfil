@@ -1,6 +1,7 @@
 import type { ClassifiedObject, FieldDescribe, SObjectDescribe } from '../discovery/types.js';
 import { BULK_SOQL_MAX, REST_SOQL_MAX, selectFields, type SkippedField, soqlLength } from '../fields/filter.js';
 import { buildSoql } from '../query/soql.js';
+import { CUTOFF_FIELDS, soqlDateTime } from '../util/cutoff.js';
 
 export type QueryApi = 'rest' | 'bulk';
 
@@ -11,6 +12,8 @@ export type PlanOptions = {
   includeFormula?: boolean;
   restPageSize?: number;
   bulkMaxRecords?: number;
+  /** Only records modified on or after this time (the first date field the object has). */
+  cutoffAt?: Date;
 };
 
 export type ObjectPlan = {
@@ -30,6 +33,10 @@ export type ObjectPlan = {
    * (000000000000000AAA): they can't be paged by Id or deduplicated on it.
    */
   idIsKey: boolean;
+  /** The date field the cut-off filters on. */
+  cutoffField?: string;
+  /** Set when a cut-off is in force but the object has no date field to filter on. */
+  cutoffNote?: string;
 };
 
 export type PlanProblem = { object: string; problem: string };
@@ -53,7 +60,9 @@ export function planObject(
   if (fields[0]?.name !== 'Id') return { object: obj.name, problem: 'Object has no visible Id field' };
 
   const names = fields.map((f) => f.name);
-  const where = obj.requiredFilter;
+  const cutoffField = opts.cutoffAt ? CUTOFF_FIELDS.find((n) => describe.fields.some((f) => f.name === n && f.type === 'datetime')) : undefined;
+  const clauses = [obj.requiredFilter, cutoffField && opts.cutoffAt ? `${cutoffField} >= ${soqlDateTime(opts.cutoffAt)}` : undefined].filter((c): c is string => !!c);
+  const where = clauses.length > 1 ? clauses.map((c) => `(${c})`).join(' AND ') : clauses[0];
   const whereLen = where ? where.length + 7 : 0;
   // REST adds ` AND Id > '…' ORDER BY Id LIMIT n` and URL-encodes the whole query.
   const restLen = soqlLength(obj.name, names, whereLen + 80, true);
@@ -99,6 +108,8 @@ export function planObject(
     soql: buildSoql(obj.name, names, where ? { where } : {}),
     ...(approxCount !== undefined ? { estimatedRecords: approxCount } : {}),
     idIsKey: !describe.fields.some((f) => f.name === 'DurableId'),
+    ...(cutoffField ? { cutoffField } : {}),
+    ...(opts.cutoffAt && !cutoffField ? { cutoffNote: 'No date field to filter on; exported in full.' } : {}),
   };
 }
 
