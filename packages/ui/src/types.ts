@@ -38,6 +38,17 @@ export type PlannedObject = {
   cutoffNote?: string;
 };
 
+/** Result of probing every planned object with its export query (LIMIT 1). */
+export type AccessResult = {
+  checked: number;
+  failures: Array<{ object: string; errorCode: string; message: string }>;
+  apiCalls: number;
+  apiEnabled: boolean | null;
+  viewAllData: boolean | null;
+  /** No failures and API access isn't known to be missing: the export may start. */
+  ok: boolean;
+};
+
 export type PlanSummary = {
   config: RunConfig;
   objects: PlannedObject[];

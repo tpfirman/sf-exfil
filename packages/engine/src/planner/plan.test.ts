@@ -59,6 +59,19 @@ describe('planObject', () => {
     expect((planObject(account, ACCOUNT, 5) as ObjectPlan).cutoffNote).toBeUndefined();
   });
 
+  it("skips date fields Salesforce won't filter on, and objects that refuse a date filter", () => {
+    const at = new Date('2024-01-01T00:00:00.000Z');
+    // ActivityFieldHistory: its usual date fields are not filterable.
+    const notFilterable = { ...f('LastModifiedDate', 'datetime'), filterable: false };
+    const afh = planObject(classifyObject(g('ActivityFieldHistory')), d('ActivityFieldHistory', [f('Id', 'id'), notFilterable]), 5, { cutoffAt: at }) as ObjectPlan;
+    expect(afh.where).toBeUndefined();
+    expect(afh.cutoffNote).toBe('No date field to filter on; exported in full.');
+    // DataEncryptionKey says LastModifiedDate is filterable but refuses the filter (registry).
+    const dek = planObject(classifyObject(g('DataEncryptionKey')), d('DataEncryptionKey', [f('Id', 'id'), f('LastModifiedDate', 'datetime')]), 5, { cutoffAt: at }) as ObjectPlan;
+    expect(dek.where).toBeUndefined();
+    expect(dek.cutoffNote).toMatch(/doesn't allow filtering.*exported in full/);
+  });
+
   it('exports a driven object in full under a cut-off, and says so', () => {
     const cdl = classifyObject(g('ContentDocumentLink'));
     const desc = d('ContentDocumentLink', [f('Id', 'id'), f('LinkedEntityId', 'reference'), f('SystemModstamp', 'datetime')]);

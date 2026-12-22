@@ -88,6 +88,19 @@ describe('allowlist: permitted reads', () => {
       }),
     }));
 
+  it('composite batch of LIMIT 1 access probes (query and queryAll)', () =>
+    allowed({
+      method: 'POST',
+      path: `${V}/composite/batch`,
+      body: j({
+        haltOnError: false,
+        batchRequests: [
+          { method: 'GET', url: `${V}/query?q=${encodeURIComponent('SELECT Id, Name FROM Account LIMIT 1')}` },
+          { method: 'GET', url: `${V}/queryAll?q=${encodeURIComponent("SELECT COUNT() FROM Knowledge__kav WHERE PublishStatus = 'Online'")}` },
+        ],
+      }),
+    }));
+
   it('aborts and deletes its own query job', () => {
     allowed({ method: 'PATCH', path: `${V}/jobs/query/${OWNED}`, body: j({ state: 'Aborted' }) });
     allowed({ method: 'DELETE', path: `${V}/jobs/query/${OWNED}` });
@@ -130,6 +143,10 @@ describe('allowlist: every write path is blocked', () => {
     [
       'composite batch GET to tooling executeAnonymous',
       { method: 'POST', path: `${V}/composite/batch`, body: j({ batchRequests: [{ method: 'GET', url: 'v62.0/tooling/executeAnonymous?anonymousBody=delete+[select+id+from+account];' }] }) },
+    ],
+    [
+      'composite batch probe with a blocked SOQL clause',
+      { method: 'POST', path: `${V}/composite/batch`, body: j({ batchRequests: [{ method: 'GET', url: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account LIMIT 1 FOR UPDATE')}` }] }) },
     ],
     ['composite batch extra field', { method: 'POST', path: `${V}/composite/batch`, body: j({ batchRequests: [{ method: 'GET', url: 'v62.0/limits', richInput: {} }] }) }],
     ['composite batch empty', { method: 'POST', path: `${V}/composite/batch`, body: j({ batchRequests: [] }) }],

@@ -300,6 +300,16 @@ describe('files scope "linked"', () => {
     expect(readSqliteTable(db, '_file_links').rows.map((x) => x['id']).sort()).toEqual(['06A000000000000001', '06A000000000000002']);
   });
 
+  it('does not filter linked files by date: they follow the exported records', async () => {
+    const { o, downloads } = linkedOrg();
+    const r = await runExport(cfg({ objects: ['Account', 'User'], modifiedSince: '2026-01-01', files: { enabled: true, scope: 'linked' } }), deps(o));
+    expect(r.status).toBe('complete');
+    expect(downloads.sort()).toEqual(['00P000000000000001', '068000000000000001']);
+    const queries = o.transport.requests.map((q) => decodeURIComponent(q.path)).filter((q) => /FROM (ContentVersion|Attachment)/.test(q));
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.some((q) => q.includes('LastModifiedDate >='))).toBe(false);
+  });
+
   it('honours a custom ignore list', async () => {
     const { o, downloads } = linkedOrg();
     const r = await runExport(cfg({ objects: ['Account', 'User'], files: { enabled: true, scope: 'linked', linkedIgnore: [], attachments: false } }), deps(o));

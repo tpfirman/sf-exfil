@@ -66,7 +66,11 @@ export function planObject(
   if (fields[0]?.name !== 'Id') return { object: obj.name, problem: 'Object has no visible Id field' };
 
   const names = fields.map((f) => f.name);
-  const cutoffField = opts.cutoffAt ? CUTOFF_FIELDS.find((n) => describe.fields.some((f) => f.name === n && f.type === 'datetime')) : undefined;
+  // The first date field that can be filtered on (history objects like ActivityFieldHistory have none).
+  const cutoffField =
+    opts.cutoffAt && !obj.cutoffUnsupported
+      ? CUTOFF_FIELDS.find((n) => describe.fields.some((f) => f.name === n && f.type === 'datetime' && f.filterable !== false))
+      : undefined;
   const clauses = [obj.requiredFilter, cutoffField && opts.cutoffAt ? `${cutoffField} >= ${soqlDateTime(opts.cutoffAt)}` : undefined].filter((c): c is string => !!c);
   const where = clauses.length > 1 ? clauses.map((c) => `(${c})`).join(' AND ') : clauses[0];
   const whereLen = where ? where.length + 7 : 0;
@@ -133,7 +137,7 @@ export function planObject(
     ...(approxCount !== undefined ? { estimatedRecords: approxCount } : {}),
     idIsKey: !describe.fields.some((f) => f.name === 'DurableId'),
     ...(cutoffField ? { cutoffField } : {}),
-    ...(opts.cutoffAt && !cutoffField ? { cutoffNote: 'No date field to filter on; exported in full.' } : {}),
+    ...(opts.cutoffAt && !cutoffField ? { cutoffNote: `${obj.cutoffUnsupported ?? 'No date field to filter on'}; exported in full.` } : {}),
   };
 }
 

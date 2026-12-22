@@ -287,6 +287,8 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
     const items: FileItem[] = [];
     const rejected: Rejected = { count: 0 };
     const linked = fcfg.scope === 'linked';
+    // Linked files follow the (already date-filtered) records, so only the "all" scope filters files by date.
+    const fileCutoff = linked ? undefined : ctx.cutoffAt;
     let selection: LinkedSelection | undefined;
     let attachmentsSeen = 0;
     if (linked) {
@@ -300,14 +302,14 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
       );
     }
     if (!selection || selection.docIds.length > 0) {
-      for await (const it of listContentVersions(conn, fcfg, rejected, selection?.docIds, ctx.cutoffAt, signal)) items.push(it);
+      for await (const it of listContentVersions(conn, fcfg, rejected, selection?.docIds, fileCutoff, signal)) items.push(it);
     }
     if (fcfg.attachments !== false) {
       const keep = (parentId: string) => {
         attachmentsSeen++;
         return !linked || journal.wasExported(parentId);
       };
-      for await (const it of listAttachments(conn, fcfg, rejected, keep, ctx.cutoffAt, signal)) items.push(it);
+      for await (const it of listAttachments(conn, fcfg, rejected, keep, fileCutoff, signal)) items.push(it);
     }
     if (rejected.count > 0) {
       emit({

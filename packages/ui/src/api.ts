@@ -1,4 +1,5 @@
 import type {
+  AccessResult,
   DirListing,
   OrgObject,
   OrgSummary,
@@ -52,6 +53,7 @@ export function createApi(token: string, fetchImpl: typeof fetch = (...a) => fet
     defaults: (org: string, writer: string) =>
       req<{ outDir: string; baseName: string; writer: string }>('GET', `/defaults?org=${enc(org)}&writer=${enc(writer)}`),
     plan: (org: string, profile: Profile) => req<PlanSummary>('POST', '/plan', { org, profile }),
+    access: (org: string, profile: Profile) => req<AccessResult>('POST', `/orgs/${enc(org)}/access`, { profile }),
     startRun: (org: string, profile: Profile, password?: string, fresh?: boolean) =>
       req<{ run: RunSnapshot }>('POST', '/runs', { org, profile, ...(password ? { password } : {}), ...(fresh ? { fresh } : {}) }),
     /** Continue the export in a folder with the settings it started with. */

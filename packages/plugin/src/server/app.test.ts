@@ -265,6 +265,26 @@ describe('orgs, objects and plan', () => {
     await expect(readFile(path.join(dir, 'out', 'dev.sqlite'))).rejects.toThrow();
   });
 
+  it('checks read access to every planned object', async () => {
+    const t = setup();
+    const ok = (await t.call('POST', '/api/orgs/dev/access', { profile: profile() })).json();
+    expect(ok).toMatchObject({ checked: 2, failures: [], apiCalls: 1, ok: true });
+    const contact = t.o.objects.get('Contact');
+    if (contact) contact.queryError = { status: 403, errorCode: 'INSUFFICIENT_ACCESS', message: 'insufficient access rights on object id' };
+    const bad = (await t.call('POST', '/api/orgs/dev/access', { profile: profile() })).json();
+    expect(bad.ok).toBe(false);
+    expect(bad.failures).toEqual([{ object: 'Contact', errorCode: 'INSUFFICIENT_ACCESS', message: 'insufficient access rights on object id' }]);
+    // Like every API route, it needs a session token.
+    expect((await t.app.inject({ method: 'POST', url: '/api/orgs/dev/access', headers: { host: HOST }, payload: { profile: profile() } })).statusCode).toBe(401);
+  });
+
+  it('blocks the access check when the user lacks API access', async () => {
+    const t = setup();
+    (t.o.perms as Record<string, boolean>)['PermissionsApiEnabled'] = false;
+    const r = (await t.call('POST', '/api/orgs/dev/access', { profile: profile() })).json();
+    expect(r).toMatchObject({ apiEnabled: false, ok: false });
+  });
+
   it('rejects an invalid profile', async () => {
     const r = await setup().call('POST', '/api/plan', { org: 'dev', profile: { writer: 'excel' } });
     expect(r.statusCode).toBe(400);

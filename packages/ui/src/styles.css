@@ -214,6 +214,11 @@ table.objects th { color: var(--muted); font-weight: 550; font-size: 0.85em; bac
 table.objects .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.objects .col-check { width: 2.2rem; }
 table.objects tr.disabled td { color: var(--muted); }
+table.access-failures { width: 100%; border-collapse: collapse; font-size: 0.9em; margin: 0.5rem 0; }
+table.access-failures th, table.access-failures td { padding: 0.3rem 0.6rem; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
+table.access-failures th { font-weight: 550; font-size: 0.85em; }
+.access-ok { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.access-ok p { margin: 0; }
 .error-cell { color: var(--bad); max-width: 32rem; overflow-wrap: anywhere; }
 .progress-table, .panel > table.objects { border: 1px solid var(--border); border-radius: var(--radius); }
 

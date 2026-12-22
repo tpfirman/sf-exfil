@@ -36,6 +36,7 @@ const FIELD_KEYS: Array<keyof FieldDescribe> = [
   'externalId',
   'unique',
   'idLookup',
+  'filterable',
 ];
 
 /** Keep only the describe properties sf-exfil uses (keeps the cache small). */

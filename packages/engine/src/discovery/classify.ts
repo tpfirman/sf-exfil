@@ -8,6 +8,8 @@ export type Registry = {
   unsupported: Record<string, string>;
   /** Objects whose COUNT() doesn't match SELECT; the value explains the gap in the manifest. */
   countUnreliable: Record<string, string>;
+  /** Objects that refuse a date filter; the value explains why. */
+  cutoffUnsupported: Record<string, string>;
   bulkUnsupported: string[];
   bulkUnsupportedSuffixes: string[];
   systemSuffixes: string[];
@@ -29,6 +31,7 @@ export const REGISTRY: Registry = {
   filesPipeline: stripComments(registryJson.filesPipeline),
   unsupported: stripComments(registryJson.unsupported),
   countUnreliable: stripComments(registryJson.countUnreliable),
+  cutoffUnsupported: stripComments(registryJson.cutoffUnsupported),
   bulkUnsupported: registryJson.bulkUnsupported,
   bulkUnsupportedSuffixes: registryJson.bulkUnsupportedSuffixes,
   systemSuffixes: registryJson.systemSuffixes,
@@ -63,6 +66,7 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
     reg.bulkUnsupported.includes(name) || endsWithAny(name, reg.bulkUnsupportedSuffixes) !== undefined;
   const filesNote = reg.filesPipeline[name];
   const drivenBy = reg.drivenBy[name];
+  const cutoffUnsupported = reg.cutoffUnsupported[name];
 
   const base = {
     name,
@@ -72,6 +76,7 @@ export function classifyObject(g: GlobalSObject, reg: Registry = REGISTRY): Clas
     ...(requiredFilter ? { requiredFilter } : {}),
     ...(filesNote ? { filesPipeline: true } : {}),
     ...(drivenBy ? { drivenBy } : {}),
+    ...(cutoffUnsupported ? { cutoffUnsupported } : {}),
   };
   const out = (category: ObjectCategory, businessDefault: boolean, note?: string): ClassifiedObject => ({
     ...base,

@@ -62,6 +62,11 @@
     "DeleteEvent": "COUNT() includes recycle bin items a query can't return (e.g. other users' deletions)",
     "RecordType": "COUNT() includes record types a query doesn't return to this user"
   },
+  "cutoffUnsupported": {
+    "$comment": "Objects that refuse a LastModifiedDate filter even though the describe says it is filterable. A \"modified since\" run exports them in full.",
+    "DataEncryptionKey": "Salesforce doesn't allow filtering this object by date",
+    "ExternalEncryptionRootKey": "Salesforce doesn't allow filtering this object by date"
+  },
   "bulkUnsupported": [
     "CaseStatus",
     "ContractStatus",

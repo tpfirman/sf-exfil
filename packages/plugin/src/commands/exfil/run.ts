@@ -273,7 +273,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     });
     if (m.cutoff) {
       const full = m.objects.filter((o) => o.cutoffNote).map((o) => o.name);
-      this.log(`\nOnly records modified since ${m.cutoff.at}${m.cutoff.source === 'relative' ? ` (${m.cutoff.value})` : ''}.` + (full.length ? ` Exported in full (no date field): ${full.join(', ')}.` : ''));
+      this.log(`\nOnly records modified since ${m.cutoff.at}${m.cutoff.source === 'relative' ? ` (${m.cutoff.value})` : ''}.` + (full.length ? ` Exported in full (no date filter possible; see the manifest's cutoffNote): ${full.join(', ')}.` : ''));
     }
     if (m.notExported.length > 0) {
       this.log('\nNot exported:');
