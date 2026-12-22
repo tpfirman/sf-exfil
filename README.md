@@ -7,7 +7,9 @@
 - Discovers objects automatically, chooses REST or Bulk API 2.0 per object, checks your org's API limits before and during a run, and can resume after an interruption.
 - Run it from a **local web UI** (`sf exfil ui`) or the **command line** (`sf exfil run`).
 - Writes to **zipped CSV**, **DuckDB** or **SQLite**, with optional encryption.
-- Exports Files (ContentVersion), Attachments and Notes, with checksums.
+- Exports Files (ContentVersion), Attachments and Notes, with checksums: every file, or only those attached to the records you export.
+- Can limit an export to records modified since a date or within a recent period.
+- Checks that you can read everything selected before an export starts.
 
 > **Status: pre-release.** Install it from source (below); it is not published to npm.
 > - It has been run end to end against one Developer Edition org, not yet against large or production orgs. **Try it on a sandbox first.**
@@ -21,7 +23,7 @@
 - Salesforce CLI installed and authenticated to the target org: `sf org login web -a myOrg`.
   If `sf org display -o myOrg` fails, fix that first. sf-exfil relies on it.
 - For a complete export, the running user needs **View All Data** and **API Enabled**.
-  Without them, sharing rules and field-level security silently limit what you get. sf-exfil warns you.
+  Without them, sharing rules and field-level security silently limit what you get. sf-exfil warns you, and the web UI's access check shows objects and fields you can't read.
 
 ## Install
 
@@ -55,6 +57,7 @@ The UI walks through choosing an org (or logging in to a new one), choosing obje
   - **Hide empty objects** hides objects whose count is 0. Objects you selected stay selected while hidden.
   - **Count unknown objects** gets exact counts for objects Salesforce gives no count for, or only an approximate 0. It costs one API call per 25 objects.
   - The Field history section can export only the history of the objects you selected.
+- On Options, **Which records** limits the export to records modified since a date or within the last days, months or years, and **Which files** chooses between every file in the org and only those attached to exported records.
 - The Review screen shows the estimated API calls before anything runs, and refuses to start if the export wouldn't fit your org's remaining allowance.
 - Choices can be saved as profiles (`~/.sf-exfil/profiles`), which `sf exfil run --profile` also accepts.
 - The server listens on `127.0.0.1` only. Keep the link it prints to yourself: it opens a session.
@@ -94,8 +97,9 @@ Other `sf exfil run` options:
 - `--include-deleted`: include deleted and archived records.
 - `--text-columns`: store every column as text instead of typed columns.
 - `--no-files`: skip Files, Notes and Attachments.
-- `--modified-since <date|period>`: only records modified on or after a date (`2024-01-01`, UTC) or within a period back from the start of the run (`365d`, `24m`, `2y`). sf-exfil filters on `LastModifiedDate`, or `SystemModstamp`, or `CreatedDate` (history objects), whichever an object has first. Objects with no date field are exported in full, and the summary and manifest say which. Expected counts are filtered the same way. Files are filtered by their own `LastModifiedDate`, except with `--files-scope linked`, where they follow the filtered records. A resumed run keeps the cut-off it started with.
+- `--modified-since <date|period>`: only records modified on or after a date (`2024-01-01`, UTC) or within a period back from the start of the run (`365d`, `24m`, `2y`). sf-exfil filters on `LastModifiedDate`, or `SystemModstamp`, or `CreatedDate` (history objects), whichever an object has first. Objects that can't be filtered by date are exported in full, and the summary and manifest (`cutoffNote`) say which and why: those with no filterable date field (such as `ActivityFieldHistory`), a few that refuse the filter (such as `DataEncryptionKey`), and `ContentDocumentLink`, which is read by document. Expected counts are filtered the same way. Files are filtered by their own `LastModifiedDate`, except with `--files-scope linked`, where they follow the filtered records. A resumed run keeps the cut-off it started with.
 - `--files-scope linked`: download only files attached to records this export includes (see below). The default, `all`, downloads every file in the org.
+- `--base-name <name>`: output file name without its extension (default: the org alias; a CSV zip adds the date).
 - `--fresh`: start over instead of continuing an interrupted or partial run in the output folder.
 - `--resume <folder>`: continue the export in that folder with the settings it started with (see below).
 - `--prune`: drop tables and downloaded files left from earlier runs for objects you no longer select (DuckDB and SQLite).
@@ -114,7 +118,7 @@ sf-exfil keeps profiles, a cache of object descriptions and the last error (for 
 
 ### Resuming and re-running
 
-Every run pulls all of the selected data again; there is no incremental export. Resuming only finishes a run that didn't finish.
+Every run pulls all of the selected data again; there is no incremental export. (`--modified-since` narrows a run to a time window, but each run still pulls its whole window.) Resuming only finishes a run that didn't finish.
 
 While a run is going, its progress is saved in `<output folder>/.sf-exfil/` (a journal, staged pages and a lock). Re-running the **same export** (same settings, same output folder, same org) continues it:
 
@@ -148,7 +152,7 @@ Outputs go to `~/sf-exfil/<alias>/` unless you choose another folder (`-d`, or D
 - **CSV zip**: a dated snapshot (`<alias>-<date>.zip`) with one CSV per object plus the same metadata tables, `manifest.json` and `files/`.
   - Cells that a spreadsheet would run as a formula (text starting with `=`, `+`, `-`, `@`, a tab or a carriage return, but not plain numbers) get a leading `'`, so opening the CSV in Excel, LibreOffice or Google Sheets can't run data from the org. Use DuckDB or SQLite if you need the exact values.
 - **Files**: saved as files beside the database, never as blobs inside it (see "Files and how they link to records").
-- **Manifest**: `<alias>.manifest.json` beside the output (unencrypted runs) lists expected and exported counts per object, the queries used, skipped fields, warnings and the API calls used.
+- **Manifest**: `<alias>.manifest.json` beside the output (unencrypted runs) lists expected and exported counts per object, the queries used, skipped fields, any modified-since cut-off, warnings and the API calls used.
 - **Encryption** (`--encrypt`): the password must be at least 12 characters; a passphrase of several words is best. It is never stored.
   - CSV zip: AES-256 zip (WinZip AE-2). The names inside the zip (object names, file names) stay readable without the password, and the format derives its key with only 1,000 rounds of PBKDF2-SHA1, so short passwords are quick to guess. For sensitive data, prefer SQLite.
   - SQLite: SQLCipher v4 (PBKDF2-HMAC-SHA512, 256,000 rounds)
