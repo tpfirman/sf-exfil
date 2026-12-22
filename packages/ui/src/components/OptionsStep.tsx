@@ -59,7 +59,7 @@ export function OptionsStep({ value, onChange, onBack, onNext }: { value: Option
                 : 'Enter a whole number.'
               : m.mode === 'off'
                 ? 'Every record of the selected objects.'
-                : 'Filters on the last modified date (or the created date when that is all an object has). Objects that can't be filtered by date are exported in full. Files are filtered by their own last modified date, unless only files attached to exported records are chosen. A period is counted back from when the export starts.'}
+                : 'Filters on the last modified date (or the created date when that is all an object has). Objects that cannot be filtered by date are exported in full. Files are filtered by their own last modified date, unless only files attached to exported records are chosen. A period is counted back from when the export starts.'}
           </span>
         </fieldset>
         <fieldset className="radios">
