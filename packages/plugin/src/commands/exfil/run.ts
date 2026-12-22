@@ -7,6 +7,7 @@ import {
   createFilesStage,
   inspectResume,
   listOrgs,
+  type LogSetting,
   type Manifest,
   parseProfile,
   type Profile,
@@ -23,7 +24,9 @@ import { pluginVersion } from '../../shared/version.js';
 
 export type RunJson = { status: RunStatus; outputs: string[]; stopReason?: string; manifest: Manifest };
 
-/** Exit codes: 0 complete, 2 partial (some objects/files failed), 3 paused (resumable). */
+/** Each run writes a log to ~/.sf-exfil/logs/<alias>/run-<start>.log (requests, retries, Bulk job polls, API usage; never record data or tokens). --log-level sets how much, --verbose shows more of it on the console.
+
+Exit codes: 0 complete, 2 partial (some objects/files failed), 3 paused (resumable). */
 const EXIT: Record<RunStatus, number> = { complete: 0, partial: 2, paused: 3, running: 3, failed: 1 };
 
 export default class Run extends SfCommand<RunJson> {
@@ -66,7 +69,12 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
       exclusive: ['profile', 'preset', 'objects', 'exclude', 'writer', 'output-dir', 'base-name', 'encrypt', 'include-deleted', 'text-columns', 'files', 'prune'],
     }),
     prune: Flags.boolean({ summary: 'Drop tables and downloaded files left from earlier runs for objects no longer selected (database outputs).' }),
-    verbose: Flags.boolean({ summary: 'Log every object start and page.' }),
+    verbose: Flags.boolean({ summary: 'Show every object start and page, and the run log from info up (default: warnings and errors).' }),
+    'log-level': Flags.string({
+      options: ['debug', 'info', 'warn', 'error', 'off'],
+      summary: 'Lowest level written to the run log in ~/.sf-exfil/logs/<alias>/ (default info). Changing it never stops a resume.',
+    }),
+    'log-retain': Flags.integer({ min: 1, max: 1000, summary: 'Run logs kept per org (default 10).' }),
   };
 
   public async run(): Promise<RunJson> {
@@ -162,7 +170,18 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     return this.#export(org, await orgLabel(org), found.config, f);
   }
 
-  async #export(org: Org, alias: string, cfg: RunConfig, f: { fresh?: boolean; verbose?: boolean }): Promise<RunJson> {
+  async #export(
+    org: Org,
+    alias: string,
+    cfgIn: RunConfig,
+    f: { fresh?: boolean; verbose?: boolean; 'log-level'?: string; 'log-retain'?: number },
+  ): Promise<RunJson> {
+    const logging = {
+      ...cfgIn.logging,
+      ...(f['log-level'] ? { level: f['log-level'] as LogSetting } : {}),
+      ...(f['log-retain'] ? { retain: f['log-retain'] } : {}),
+    };
+    const cfg: RunConfig = Object.keys(logging).length > 0 ? { ...cfgIn, logging } : cfgIn;
     const password = cfg.encrypt ? await obtainPassword((message) => this.secretPrompt({ message })) : undefined;
 
     const { conn, info } = await connectWithOrg(org);
@@ -175,6 +194,9 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
         this.warn(
           "An encrypted zip protects file contents, but the names inside it (object names and file names) can be read without the password, and its key derivation is weak against guessing. For sensitive data, use the SQLite writer (SQLCipher) with a long passphrase.",
         );
+      }
+      if (cfg.logging?.level !== 'off') {
+        this.warn('The run log in ~/.sf-exfil/logs is not encrypted. It names objects and records errors, but holds no record data. Add --log-level off to write none.');
       }
     }
 
@@ -205,6 +227,8 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
         onEvent: createProgressRenderer({ log: (s) => this.log(s), warn: (s) => this.warn(s) }, { verbose: f.verbose }),
         files: createFilesStage(),
         forceFresh: f.fresh ?? false,
+        logName: alias,
+        logEvents: f.verbose ? 'info' : 'warn',
       });
     } finally {
       process.off('SIGINT', onSigint);
@@ -212,6 +236,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     }
 
     this.#summary(result.manifest, result.outputs);
+    if (result.logFile) this.log(`\nLog: ${result.logFile}`);
     process.exitCode = EXIT[result.status];
     return { status: result.status, outputs: result.outputs, ...(result.stopReason ? { stopReason: result.stopReason } : {}), manifest: result.manifest };
   }

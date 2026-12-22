@@ -331,6 +331,10 @@ describe('runs', () => {
     const events = sse.body.split('\n\n').filter(Boolean).map((b) => JSON.parse(b.split('\n').find((l) => l.startsWith('data: '))?.slice(6) ?? 'null'));
     expect(events[0]).toEqual({ type: 'state', state: 'running' });
     expect(events.some((e) => e.type === 'object' && e.status === 'done')).toBe(true);
+    // The live console's feed: log lines (info and up) and API usage.
+    expect(events.some((e) => e.type === 'log' && e.level === 'info' && /^Phase: export$/.test(e.msg))).toBe(true);
+    expect(events.some((e) => e.type === 'log' && e.level === 'debug')).toBe(false);
+    expect(events.some((e) => e.type === 'api')).toBe(true);
     expect(events.at(-1)).toEqual({ type: 'state', state: 'complete' });
     const later = await call('GET', `/api/runs/current/events?after=${cur.lastSeq - 1}`);
     expect(later.body.match(/^id: /gm)).toHaveLength(1);

@@ -17,6 +17,7 @@ import type { FilesStage, FilesStageContext } from '../runner/run.js';
 import { downloadBlob } from './download.js';
 import { insideDir, safeFileName, withExtension } from './naming.js';
 import { isSalesforceId } from '../util/sf-id.js';
+import { NOOP_LOGGER } from '../log/logger.js';
 
 export type FileItem = {
   id: string;
@@ -166,6 +167,7 @@ async function canQueryAllFiles(conn: SafeConnection, signal?: AbortSignal): Pro
 export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> } = {}): FilesStage {
   return async (ctx: FilesStageContext): Promise<FilesManifest> => {
     const { conn, cfg, journal, writer, signal, emit } = ctx;
+    const log = ctx.log ?? NOOP_LOGGER;
     const fcfg: FilesConfig = cfg.files ?? { enabled: true };
     const outDir = path.dirname(ctx.filesDir);
 
@@ -191,6 +193,7 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
     const toDownload = items.filter((it) => journal.file(it.id)?.status !== 'done').length;
     const docCount = new Set(items.filter((i) => i.object === 'ContentVersion').map((i) => i.groupId)).size;
     const needed = Math.ceil((toDownload + Math.ceil(docCount / 200)) * BUDGET_OVERHEAD);
+    log.info(`Listed ${items.length} file(s); ${toDownload} to download (about ${needed} API calls with the safety margin).`);
     const headroom = ctx.apiHeadroom();
     if (headroom === undefined) throw new SfExfilError("Could not read the org's daily API allowance; file downloads were not started.");
     if (needed > headroom) {
@@ -238,10 +241,12 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
           });
           const checksumOk = it.md5 === null ? null : r.md5.toLowerCase() === it.md5.toLowerCase() ? 1 : 0;
           journal.setFile({ id: it.id, status: 'done', path: it.relPath, size: r.size, sha256: r.sha256, checksumOk, error: null });
+          log.debug(`Downloaded ${it.object} ${it.id} (${r.size} bytes${checksumOk === 0 ? ', checksum mismatch' : ''}).`);
         } catch (e) {
           if (signal?.aborted) throw new CancelledError();
           if (!(e instanceof ApiError) || isRetryable(e)) throw e;
           journal.setFile({ id: it.id, status: 'failed', path: null, size: null, sha256: null, checksumOk: null, error: e.message });
+          log.warn(`Download of ${it.object} ${it.id} failed: ${e.message}`);
         }
         done++;
         if (done % 25 === 0) report();

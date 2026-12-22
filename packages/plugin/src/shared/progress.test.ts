@@ -17,4 +17,19 @@ describe('progress renderer', () => {
     expect(lines.join('\n')).not.toContain('Contact: 50 rows');
     expect(warns[0]).toMatch(/Re-run the same command to resume/);
   });
+
+  it('prints log lines that add something, and the log path', () => {
+    const lines: string[] = [];
+    const warns: string[] = [];
+    const r = createProgressRenderer({ log: (s) => lines.push(s), warn: (s) => warns.push(s) });
+    const ts = '2026-12-22T00:00:00.000Z';
+    r({ type: 'plan', objects: 1, estimatedRecords: 1, resumed: false, logFile: '/tmp/x/run.log', budget: { apiCalls: 1, withOverhead: 2, bulkJobs: 0, breakdown: { describes: 0, rest: 1, bulk: 0, files: 0 } } });
+    r({ type: 'log', ts, level: 'warn', msg: 'HTTP 503 on GET query; retry 1 of 6 in 0.5s.', object: 'Account' });
+    r({ type: 'log', ts, level: 'warn', msg: 'already shown as a warning', restates: true });
+    r({ type: 'log', ts, level: 'info', msg: 'Bulk job InProgress after 1m 0s.', object: 'Contact' });
+    r({ type: 'api', used: 10, max: 100, floorPct: 20 });
+    expect(lines[0]).toBe('Log: /tmp/x/run.log');
+    expect(warns).toEqual(['[Account] HTTP 503 on GET query; retry 1 of 6 in 0.5s.']);
+    expect(lines).toContain('  · [Contact] Bulk job InProgress after 1m 0s.');
+  });
 });

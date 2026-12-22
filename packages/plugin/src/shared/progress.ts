@@ -17,6 +17,7 @@ export function createProgressRenderer(out: Logger, opts: { verbose?: boolean } 
         break;
       case 'plan': {
         const pct = e.budget.pctOfRemaining;
+        if (e.logFile) out.log(`Log: ${e.logFile}`);
         out.log(
           `${e.resumed ? 'Resuming' : 'Exporting'} ${fmt(e.objects)} objects (~${fmt(e.estimatedRecords)} records). ` +
             `Estimated API calls: ~${fmt(e.budget.apiCalls)}${pct !== undefined ? ` (${pct < 1 ? '<1' : Math.round(pct)}% of today's remaining)` : ''}, ` +
@@ -45,6 +46,14 @@ export function createProgressRenderer(out: Logger, opts: { verbose?: boolean } 
       case 'paused':
         out.warn(`Paused: ${e.reason}. Re-run the same command to resume.`);
         break;
+      case 'log': {
+        // Lines that restate a warning or an object event are already printed above.
+        if (e.restates) break;
+        const line = `${e.object ? `[${e.object}] ` : ''}${e.msg}`;
+        if (e.level === 'warn' || e.level === 'error') out.warn(line);
+        else out.log(`  · ${line}`);
+        break;
+      }
     }
   };
 }

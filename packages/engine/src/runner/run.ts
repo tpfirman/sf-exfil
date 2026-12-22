@@ -28,6 +28,10 @@ import { CONFIG_DEFAULTS, type RunConfig } from './config.js';
 import { Journal, PARTIAL_RESUME_WINDOW_MS, type ObjectRow, type RunStatus } from './journal.js';
 import { resumeKey, workDirOf } from './resume.js';
 import { runPool } from './pool.js';
+import { Activity, duration, startHeartbeat } from './activity.js';
+import { createLogger, currentLogObject, type LogLevel, type LogRecord, type Logger, type LogSink, NOOP_LOGGER, withLogObject } from '../log/logger.js';
+import { openRunLog } from '../log/file-sink.js';
+import { errorSummary } from '../safe/safe-connection.js';
 
 export type RunPhase = 'preflight' | 'discovery' | 'planning' | 'export' | 'files' | 'finalise';
 
@@ -42,11 +46,17 @@ export type RunEvent =
       resumed: boolean;
       /** Why an earlier export in the output folder was not continued. */
       resumeNote?: string;
+      /** This run's log file, if one is written. */
+      logFile?: string;
     }
   | { type: 'object'; object: string; status: 'started' | 'done' | 'failed' | 'paused' | 'skipped'; api?: string; rows?: number; error?: string }
   | { type: 'progress'; object: string; rows: number; expected?: number | null }
   | { type: 'files'; done: number; total: number; failed: number }
-  | { type: 'paused'; reason: string };
+  | { type: 'paused'; reason: string }
+  /** A log line (at or above `RunDeps.logEvents`), for live consoles. */
+  | ({ type: 'log' } & LogRecord)
+  /** The org's daily API usage, sent when it moves by a percentage point or more. */
+  | { type: 'api'; used: number; max: number; floorPct: number };
 
 export type RunDeps = {
   conn: SafeConnection;
@@ -61,9 +71,20 @@ export type RunDeps = {
   /** Ignore any resumable journal and start over. */
   forceFresh?: boolean;
   /** Test hooks. */
-  tuning?: { restPageSize?: number; bulkMaxRecords?: number; sleep?: (ms: number, s?: AbortSignal) => Promise<void> };
+  tuning?: {
+    restPageSize?: number;
+    bulkMaxRecords?: number;
+    sleep?: (ms: number, s?: AbortSignal) => Promise<void>;
+    heartbeat?: { quietMs?: number; checkMs?: number };
+  };
   /** Files pipeline (wired in by the files module). */
   files?: FilesStage;
+  /** Folder name for the run log under `~/.sf-exfil/logs/`: the org alias. Default the org ID. */
+  logName?: string;
+  /** Lowest level of log lines sent as `log` events (default `info`). Independent of the file's level. */
+  logEvents?: LogLevel;
+  /** Extra log sinks (tests). The run's file and event sinks are added by `runExport`. */
+  logSinks?: LogSink[];
 };
 
 export type FilesStageContext = {
@@ -78,6 +99,7 @@ export type FilesStageContext = {
   shouldPause: () => boolean;
   /** API calls left before the safety floor (measured), or undefined if the allowance is unknown. */
   apiHeadroom: () => number | undefined;
+  log?: Logger;
 };
 export type FilesStage = (ctx: FilesStageContext) => Promise<Manifest['files']>;
 
@@ -87,6 +109,8 @@ export type RunResult = {
   outputs: string[];
   /** Set when the run stopped early (pause, cancel, fatal error). */
   stopReason?: string;
+  /** This run's log file, if one was written. */
+  logFile?: string;
 };
 
 const BULK_RESULT_MAX_AGE_MS = 6.5 * 24 * 3600_000;
@@ -154,7 +178,7 @@ async function exactCount(
   }
 }
 
-export type PlanDeps = Pick<RunDeps, 'conn' | 'org' | 'signal' | 'onEvent' | 'cacheDir' | 'tuning'>;
+export type PlanDeps = Pick<RunDeps, 'conn' | 'org' | 'signal' | 'onEvent' | 'cacheDir' | 'tuning'> & { log?: Logger };
 
 /** What an export will do, computed without writing anything: the Review screen and `runExport` share it. */
 export type ExportPlan = {
@@ -191,6 +215,7 @@ export type PlanSelection = {
  */
 export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelection = {}): Promise<ExportPlan> {
   const { conn, org, signal } = deps;
+  const log = deps.log ?? NOOP_LOGGER;
   const emit = deps.onEvent ?? (() => {});
   const warnings: string[] = [];
   const warn = (message: string) => {
@@ -215,6 +240,7 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
     // ── Discovery & selection ─────────────────────────────────────────────────
     emit({ type: 'phase', phase: 'discovery' });
     const discovered = await discover(conn, { signal });
+    log.info(`Found ${discovered.length} objects in the org.`);
     const byName = new Map(discovered.map((o) => [o.name, o]));
     const lower = new Map(discovered.map((o) => [o.name.toLowerCase(), o]));
     const wanted = new Set<string>(cfg.preset ? selectPreset(discovered, cfg.preset) : []);
@@ -253,8 +279,13 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
       if (d) describes.set(n, d);
       else missing.push(n);
     }
+    log.info(`Selected ${selected.length} objects. Describing ${missing.length} (${selected.length - missing.length} cached).`);
     if (missing.length > 0) {
-      const r = await describeObjects(conn, missing, { signal });
+      const r = await describeObjects(conn, missing, {
+        signal,
+        onProgress: (done, total) => (done < total ? log.debug(`Described ${done} / ${total} objects.`) : log.info(`Described ${total} objects.`)),
+      });
+      for (const [n, err] of r.errors) log.warn(`Describe failed: ${err}`, { object: n });
       for (const [n, d] of r.describes) {
         describes.set(n, d);
         cache.set(n, d);
@@ -276,6 +307,7 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
     // exactly so the REST-vs-Bulk choice is informed; one API call each.
     const counted = new Map<string, number>();
     const uncounted = selected.filter((n) => describes.has(n) && byName.get(n)?.approxCount === undefined && !byName.get(n)?.bulkUnsupported);
+    if (uncounted.length > 0) log.info(`Counting ${uncounted.length} objects Salesforce has no approximate count for.`);
     await runPool(uncounted, 4, async (n) => {
       const o = byName.get(n) as DiscoveredObject;
       const c = await exactCount(conn, { object: n, ...(o.requiredFilter ? { where: o.requiredFilter } : {}), includeDeleted: cfg.includeDeleted ?? false }, signal);
@@ -293,6 +325,11 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
     const budget = estimateBudget(plans, { describeObjects: missing.length, remainingApiCalls: limits.DailyApiRequests?.Remaining }, planOpts);
     floor.updateFromLimits(limits);
     const budgetProblem = checkBudget(estimateBudget(plans, { describeObjects: 0 }, planOpts), floor, limits);
+    log.info(
+      `Plan: ${plans.length} objects, ~${budget.apiCalls} API calls, ${budget.bulkJobs} Bulk jobs. ` +
+        `${floor.headroom !== undefined ? `${floor.headroom} calls left above the ${floor.floorPct}% safety floor.` : 'API allowance unknown.'}` +
+        `${budgetProblem ? ` Budget check: ${budgetProblem}` : ''}`,
+    );
     return {
       plans,
       notExported,
@@ -314,10 +351,139 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
  * downloaded files, manifest) is private to the user: other local users can't read it.
  */
 export function runExport(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
-  return withPrivateUmask(() => runExportPrivate(cfg, deps));
+  return withPrivateUmask(() => withRunLog(cfg, deps));
 }
 
-async function runExportPrivate(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
+const fmtN = (n: number) => n.toLocaleString('en-US');
+
+/** What a run's events and requests say, written to the log; the log, sent back as events. */
+async function withRunLog(cfg: RunConfig, deps: RunDeps): Promise<RunResult> {
+  const { conn, org } = deps;
+  const raw = deps.onEvent ?? (() => {});
+  const nowDate = deps.now ?? (() => new Date());
+  const startedAt = nowDate();
+  const sinks: LogSink[] = [...(deps.logSinks ?? []), { level: deps.logEvents ?? 'info', write: (r) => raw({ type: 'log', ...r }) }];
+  const preWarnings: string[] = [];
+  let runLog: ReturnType<typeof openRunLog>;
+  try {
+    runLog = openRunLog({
+      name: deps.logName ?? org.orgId,
+      startedAt,
+      ...(cfg.logging?.level ? { level: cfg.logging.level } : {}),
+      ...(cfg.logging?.retain ? { retain: cfg.logging.retain } : {}),
+      ...(cfg.logging?.maxFileMB ? { maxFileMB: cfg.logging.maxFileMB } : {}),
+    });
+  } catch (e) {
+    preWarnings.push(`Could not open the run log (${(e as NodeJS.ErrnoException).code ?? (e as Error).name}); continuing without it.`);
+  }
+  if (runLog) sinks.unshift(runLog.sink);
+  const log = createLogger(sinks, nowDate);
+  const activity = new Activity(() => nowDate().getTime());
+  let phase: RunPhase | undefined;
+  let files: { done: number; total: number; failed: number } | undefined;
+  const floorPct = cfg.safetyFloorPct ?? CONFIG_DEFAULTS.safetyFloorPct;
+
+  const emit = (e: RunEvent): void => {
+    const restates = { restates: true } as const;
+    switch (e.type) {
+      case 'phase':
+        phase = e.phase;
+        log.info(`Phase: ${e.phase}`, restates);
+        break;
+      case 'warning':
+        log.warn(e.message, restates);
+        break;
+      case 'plan':
+        log.info(`${e.resumed ? 'Resuming' : 'Exporting'} ${e.objects} objects (~${fmtN(e.estimatedRecords)} records).`, restates);
+        if (runLog) e = { ...e, logFile: runLog.path };
+        break;
+      case 'object': {
+        const at = { ...restates, object: e.object };
+        if (e.status === 'started') log.info(`Started (${e.api ?? 'rest'}).`, at);
+        else if (e.status === 'done') log.info(`Done: ${fmtN(e.rows ?? 0)} rows.`, at);
+        else if (e.status === 'failed') log.error(`Failed: ${e.error ?? 'unknown error'}`, at);
+        else if (e.status === 'paused') log.info(`Paused at ${fmtN(e.rows ?? 0)} rows.`, at);
+        else log.debug('Already exported; skipped.', at);
+        break;
+      }
+      case 'progress':
+        log.debug(`${fmtN(e.rows)}${e.expected ? ` / ${fmtN(e.expected)}` : ''} rows`, { object: e.object });
+        break;
+      case 'files':
+        files = { done: e.done, total: e.total, failed: e.failed };
+        log.debug(`Files ${e.done} / ${e.total}${e.failed ? ` (${e.failed} failed)` : ''}`);
+        break;
+      case 'paused':
+        log.warn(`Paused: ${e.reason}`, restates);
+        break;
+      default:
+        break;
+    }
+    raw(e);
+  };
+
+  const offRequest = conn.onRequest((r) => {
+    if (r.kind === 'response') {
+      log.debug(`${r.method} ${r.resource} → ${r.status ?? r.error} in ${r.ms} ms${r.attempt > 0 ? ` (retry ${r.attempt})` : ''}`);
+      return;
+    }
+    const secs = (r.delayMs / 1000).toFixed(1);
+    log.warn(`${r.error} on ${r.method} ${r.resource}; retry ${r.attempt} of ${r.retries} in ${secs}s.`);
+    const object = currentLogObject();
+    if (object) activity.set(object, `waiting ${secs}s to retry after ${r.error}`);
+  });
+  let usageStep = -1;
+  let usagePct = -1;
+  let nearFloor = false;
+  const offUsage = conn.onApiUsage((u) => {
+    if (u.max <= 0) return;
+    const pct = (u.used / u.max) * 100;
+    if (Math.floor(pct) !== usagePct) {
+      usagePct = Math.floor(pct);
+      raw({ type: 'api', used: u.used, max: u.max, floorPct });
+    }
+    if (Math.floor(pct / 5) !== usageStep) {
+      usageStep = Math.floor(pct / 5);
+      log.info(`API usage today: ${fmtN(u.used)} of ${fmtN(u.max)} (${Math.round(pct)}%). The run pauses when less than ${floorPct}% is left.`);
+    }
+    const left = 100 - pct;
+    if (!nearFloor && left - floorPct < 10) {
+      nearFloor = true;
+      log.warn(`API usage is close to the safety floor: ${Math.round(left)}% of today's calls left, pausing below ${floorPct}%.`);
+    }
+  });
+  const stopHeartbeat = startHeartbeat({
+    log,
+    activity,
+    now: () => nowDate().getTime(),
+    ...(deps.tuning?.heartbeat ?? {}),
+    workers: cfg.concurrency?.objects ?? CONFIG_DEFAULTS.objectConcurrency,
+    extra: () => (phase === 'files' && files ? `files ${files.done} / ${files.total}` : phase && phase !== 'export' ? `phase ${phase}` : undefined),
+  });
+
+  log.info(
+    `sf-exfil ${deps.toolVersion}: ${cfg.writer} export of org ${org.orgId} (API ${org.apiVersion}) to ${path.resolve(cfg.outDir)}` +
+      `${cfg.encrypt ? ', encrypted' : ''}${deps.forceFresh ? ', starting fresh' : ''}.`,
+  );
+  for (const w of preWarnings) emit({ type: 'warning', message: w });
+  try {
+    const result = await runExportPrivate(cfg, { ...deps, onEvent: emit }, { log, activity });
+    log.info(`Run ${result.status}${result.stopReason ? ` (${result.stopReason})` : ''}. API calls used: ${conn.requestCount}.`);
+    return runLog ? { ...result, logFile: runLog.path } : result;
+  } catch (e) {
+    log.error(`Run stopped: ${(e as Error).name}: ${(e as Error).message}`);
+    throw e;
+  } finally {
+    stopHeartbeat();
+    offRequest();
+    offUsage();
+    runLog?.close();
+  }
+}
+
+type Instruments = { log: Logger; activity: Activity };
+
+async function runExportPrivate(cfg: RunConfig, deps: RunDeps, ins: Instruments): Promise<RunResult> {
   const { conn, org, signal } = deps;
   const emit = deps.onEvent ?? (() => {});
   const now = deps.now ?? (() => new Date());
@@ -350,7 +516,7 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps): Promise<RunResul
   })();
 
   try {
-    const planned = await planExport(cfg, { ...deps, onEvent: emit }, peek?.resumable ? { objects: peek.objects } : {});
+    const planned = await planExport(cfg, { ...deps, onEvent: emit, log: ins.log }, peek?.resumable ? { objects: peek.objects } : {});
     warnings.push(...planned.warnings);
     const { plans, notExported, budget, perms, limits, planOpts } = planned;
     floor.updateFromLimits(limits);
@@ -442,14 +608,14 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps): Promise<RunResul
         stopReason ??= checkBudget(estimateBudget(pending, { describeObjects: 0 }, planOpts), floor, limits);
         emit({ type: 'phase', phase: 'export' });
         const reexported: string[] = [];
-        const exportOne = makeObjectExporter({ cfg, deps, journal, writer, floor, emit, now, reexported });
+        const exportOne = makeObjectExporter({ cfg, deps, journal, writer, floor, emit, now, reexported, ...ins });
         const exportAll = (list: ObjectPlan[]) =>
           runPool(
             stopReason ? [] : list,
             cfg.concurrency?.objects ?? CONFIG_DEFAULTS.objectConcurrency,
             async (plan) => {
               try {
-                await exportOne(plan);
+                await withLogObject(plan.object, () => exportOne(plan));
               } catch (e) {
                 if (e instanceof SafetyPause) {
                   stopReason ??= e.message;
@@ -500,6 +666,7 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps): Promise<RunResul
               emit: (e) => (e.type === 'warning' ? warn(e.message) : emit(e)),
               shouldPause: () => floor.breached || signal?.aborted === true,
               apiHeadroom: () => floor.headroom,
+              log: ins.log,
             });
             if (floor.breached) stopReason = 'API safety floor reached during file downloads.';
             if (signal?.aborted) stopReason ??= 'Cancelled';
@@ -631,14 +798,25 @@ type ExporterCtx = {
   now: () => Date;
   /** Collects objects that were done but had to be exported again (their table was gone). */
   reexported: string[];
+  log: Logger;
+  activity: Activity;
 };
 
 function makeObjectExporter(x: ExporterCtx) {
-  const { deps, journal, writer, floor, emit, now, reexported } = x;
+  const { deps, journal, writer, floor, emit, now, reexported, log, activity } = x;
   const { conn, signal } = deps;
 
   return async function exportObject(plan: ObjectPlan): Promise<void> {
+    try {
+      await exportObjectInner(plan);
+    } finally {
+      activity.clear(plan.object);
+    }
+  };
+
+  async function exportObjectInner(plan: ObjectPlan): Promise<void> {
     const name = plan.object;
+    const t0 = now().getTime();
     let prev = journal.object(name);
     if (prev?.status === 'done') {
       if (await writer.hasTable(name)) {
@@ -648,14 +826,17 @@ function makeObjectExporter(x: ExporterCtx) {
       // Done in an earlier pass, but the output no longer holds it (an encrypted CSV export keeps
       // no plaintext tables between runs): export it again.
       reexported.push(name);
+      log.warn('Finished earlier, but the output no longer holds it: exporting it again.');
       journal.resetObject(name, prev.api ?? plan.api);
       prev = journal.object(name);
     }
     journal.startObject(name, prev?.api ?? plan.api);
     emit({ type: 'object', object: name, status: 'started', api: prev?.api ?? plan.api });
 
+    log.debug(`${plan.reason}. ${plan.fields.length} fields, SOQL ${plan.soql.length} chars: ${plan.soql}`);
     let expected = prev?.expected ?? null;
     if (expected === null) {
+      activity.set(name, 'counting');
       expected = await exactCount(conn, plan, signal);
       journal.setExpected(name, expected);
     }
@@ -663,7 +844,11 @@ function makeObjectExporter(x: ExporterCtx) {
     let api = (prev?.api as 'rest' | 'bulk' | null) ?? plan.api;
     let resume: ObjectRow | undefined = canResume(prev, api, now()) ? prev : undefined;
     // The journal says pages were kept, but the staging is gone: continuing would silently skip them.
-    if (resume && resume.lastPage > 0 && !(await writer.hasStage(name))) resume = undefined;
+    if (resume && resume.lastPage > 0 && !(await writer.hasStage(name))) {
+      log.warn('The journal has staged pages, but the output no longer holds them: starting the object over.');
+      resume = undefined;
+    }
+    if (resume) log.info(`Continuing after page ${resume.lastPage} (${fmtN(resume.rows)} rows kept).`);
     if (prev && !resume && (prev.checkpoint || prev.jobId)) journal.resetObject(name, api);
 
     for (let attempt = 0; ; attempt++) {
@@ -675,8 +860,10 @@ function makeObjectExporter(x: ExporterCtx) {
       try {
         const bulkFinished = resume?.checkpoint?.kind === 'bulk' && resume.checkpoint.nextLocator === null;
         if (!bulkFinished) {
+          activity.set(name, api === 'bulk' ? 'starting Bulk job' : 'reading');
           const source = openSource(api, plan, resume);
           for await (const item of source) {
+            activity.set(name, 'reading');
             const page = await sink.writePage(item.batch);
             rows += item.batch.rows.length;
             journal.checkpoint(name, item.checkpoint, page, rows);
@@ -693,6 +880,7 @@ function makeObjectExporter(x: ExporterCtx) {
         }
         const r = await sink.commit();
         journal.finishObject(name, 'done', r.rows);
+        log.debug(`Committed in ${duration(now().getTime() - t0)}.`);
         emit({ type: 'object', object: name, status: 'done', api, rows: r.rows });
         return;
       } catch (e) {
@@ -711,10 +899,12 @@ function makeObjectExporter(x: ExporterCtx) {
           resume = undefined;
         };
         if (attempt === 0 && e instanceof BulkJobExpiredError) {
+          log.warn('The Bulk job or its results expired: starting the object over.');
           await restart(api);
           continue;
         }
         if (attempt === 0 && api === 'bulk' && !resume && isBulkUnsupported(e)) {
+          log.warn(`Bulk API refused this object (${errorSummary(e)}): reading it through REST instead.`);
           api = 'rest';
           await restart(api);
           continue;
@@ -722,14 +912,17 @@ function makeObjectExporter(x: ExporterCtx) {
         // A failed or vanished Bulk job can't be continued; anything else keeps its pages so a retry
         // (later in this run, or a re-run) continues after the last good page.
         if (e instanceof BulkJobFailedError || e instanceof BulkJobExpiredError) await restart(api);
-        else await sink.release().catch(() => {});
+        else {
+          await sink.release().catch(() => {});
+          if (rows > 0) log.info(`Kept ${fmtN(rows)} staged rows; a retry continues after the last good page.`);
+        }
         const message = (e as Error).message;
         journal.finishObject(name, 'failed', undefined, message);
         emit({ type: 'object', object: name, status: 'failed', api, error: message });
         return;
       }
     }
-  };
+  }
 
   function canResume(prev: ObjectRow | undefined, api: string, at: Date): boolean {
     if (!prev || prev.api !== api) return false;
@@ -754,6 +947,7 @@ function makeObjectExporter(x: ExporterCtx) {
       });
     }
     const cp = resume?.checkpoint;
+    let lastPollInfo = 0;
     return readBulk(conn, {
       soql: plan.soql || buildSoql(plan.object, plan.fields.map((f) => f.name)),
       includeDeleted: plan.includeDeleted,
@@ -761,7 +955,20 @@ function makeObjectExporter(x: ExporterCtx) {
       ...(deps.tuning?.bulkMaxRecords ? { maxRecords: deps.tuning.bulkMaxRecords } : {}),
       ...(deps.tuning?.sleep ? { sleep: deps.tuning.sleep, poll: { initialMs: 0 } } : {}),
       signal,
-      onJob: (job) => journal.setJob(plan.object, job.id, now().toISOString()),
+      onJob: (job) => {
+        log.info(`Bulk job ${job.id} created.`);
+        journal.setJob(plan.object, job.id, now().toISOString());
+      },
+      onPoll: (job, waitedMs) => {
+        activity.set(plan.object, `Bulk job ${job.state}`);
+        const processed = job.numberRecordsProcessed ? `, ${fmtN(job.numberRecordsProcessed)} records processed` : '';
+        const line = `Bulk job ${job.state} after ${duration(waitedMs)}${processed}.`;
+        if (waitedMs - lastPollInfo >= 60_000) {
+          lastPollInfo = waitedMs;
+          log.info(line);
+        } else log.debug(line);
+      },
+      onPageRetry: (r) => log.warn(`A results page failed (${errorSummary(r.error)}); fetching it again in ${duration(r.delayMs)}.`),
     });
   }
 }

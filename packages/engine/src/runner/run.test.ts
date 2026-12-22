@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -588,5 +588,84 @@ describe('resume and re-run', () => {
       await expect(read('Invoice__c')).rejects.toThrow();
       expect((await read('_objects')).rows.map((r) => r['object']).sort()).toEqual(['Account', 'Contact']);
     }
+  });
+});
+
+describe('run log', () => {
+  const logs = (e: RunEvent[]) => e.filter((x): x is Extract<RunEvent, { type: 'log' }> => x.type === 'log');
+  let n = 0;
+  const logName = () => `test-${process.pid}-${++n}`;
+
+  it('writes a private per-run log of phases, objects and requests', async () => {
+    const o = org();
+    const events: RunEvent[] = [];
+    const r = await runExport(cfg({ logging: { level: 'debug' } }), deps(o, { logName: logName(), onEvent: (e) => events.push(e) }));
+    expect(r.status).toBe('complete');
+    expect(r.logFile).toBeDefined();
+    const file = r.logFile as string;
+    expect(path.basename(path.dirname(path.dirname(file)))).toBe('logs');
+    const text = await readFile(file, 'utf8');
+    expect(text).toMatch(/INFO {2}Phase: export/);
+    expect(text).toMatch(/INFO {2}\[Contact\] Started \(bulk\)\./);
+    expect(text).toMatch(/INFO {2}\[Contact\] Bulk job 750\w+ created\./);
+    expect(text).toMatch(/INFO {2}\[Account\] Done: 5 rows\./);
+    expect(text).toMatch(/DEBUG \[Account\] GET query → 200 in \d+ ms/);
+    expect(text).toMatch(/INFO {2}API usage today: /);
+    expect(text).toMatch(/INFO {2}Run complete\./);
+    expect(text).not.toMatch(/Bearer|access_token/i);
+    expect(events.find((e) => e.type === 'plan')).toMatchObject({ logFile: file });
+    if (process.platform !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it('sends log lines to live consoles from info up by default, marking ones that restate events', async () => {
+    const o = org();
+    const events: RunEvent[] = [];
+    await runExport(cfg(), deps(o, { logName: logName(), onEvent: (e) => events.push(e) }));
+    const lines = logs(events);
+    expect(lines.some((l) => l.level === 'debug')).toBe(false);
+    expect(lines.find((l) => l.msg === 'Done: 5 rows.')).toMatchObject({ object: 'Account', restates: true, level: 'info' });
+    expect(events.find((e) => e.type === 'api')).toMatchObject({ max: 10_000_000, floorPct: 20 });
+
+    const debug: RunEvent[] = [];
+    await runExport(cfg({ outDir: path.join(dir, 'out2') }), deps(org(), { logName: logName(), logEvents: 'debug', onEvent: (e) => debug.push(e) }));
+    expect(logs(debug).some((l) => l.level === 'debug')).toBe(true);
+  });
+
+  it('logs retries with the object they belong to', async () => {
+    const o = org();
+    let left = 1;
+    const orig = o.transport.request.bind(o.transport);
+    o.transport.request = async (req) => {
+      if (left > 0 && decodeURIComponent(req.path.replace(/\+/g, ' ')).includes('FROM Account ORDER BY Id')) {
+        left--;
+        return new Response(JSON.stringify([{ errorCode: 'SERVER_UNAVAILABLE', message: 'busy' }]), { status: 503 });
+      }
+      return orig(req);
+    };
+    const events: RunEvent[] = [];
+    const r = await runExport(cfg(), deps(o, { logName: logName(), onEvent: (e) => events.push(e) }));
+    expect(r.status).toBe('complete');
+    const retry = logs(events).find((l) => l.level === 'warn' && l.msg.includes('HTTP 503 SERVER_UNAVAILABLE on GET query; retry 1 of 6'));
+    expect(retry?.object).toBe('Account');
+  });
+
+  it('writes no file when logging is off, and a changed log level still resumes', async () => {
+    const o = org();
+    const ac = new AbortController();
+    const first = await runExport(
+      cfg({ concurrency: { objects: 1 }, logging: { level: 'off' } }),
+      deps(o, {
+        logName: logName(),
+        signal: ac.signal,
+        onEvent: (e) => {
+          if (e.type === 'progress' && e.object === 'Contact' && e.rows >= 3) ac.abort();
+        },
+      }),
+    );
+    expect(first.status).toBe('paused');
+    expect(first.logFile).toBeUndefined();
+    const second = await runExport(cfg({ concurrency: { objects: 1 }, logging: { level: 'debug', retain: 3 } }), deps(o, { logName: logName() }));
+    expect(second.manifest.run.resumed).toBe(true);
+    expect(second.status).toBe('complete');
   });
 });

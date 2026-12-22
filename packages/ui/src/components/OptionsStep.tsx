@@ -76,6 +76,29 @@ export function OptionsStep({ value, onChange, onBack, onNext }: { value: Option
         </Field>
       </div>
 
+      <div className="card">
+        <h2>Run log</h2>
+        <Field
+          label="Log level"
+          hint={
+            <>
+              Written to <span className="mono">~/.sf-exfil/logs/&lt;org&gt;/</span> and shown live while the export runs. It never holds record data or
+              tokens. Debug adds every API request.
+            </>
+          }
+        >
+          {(id) => (
+            <select id={id} value={value.logLevel} onChange={(e) => set('logLevel', e.target.value as Options['logLevel'])} className="narrow">
+              <option value="debug">Debug</option>
+              <option value="info">Info (default)</option>
+              <option value="warn">Warnings and errors</option>
+              <option value="error">Errors only</option>
+              <option value="off">Off (no log file)</option>
+            </select>
+          )}
+        </Field>
+      </div>
+
       {nav}
     </section>
   );
