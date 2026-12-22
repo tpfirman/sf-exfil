@@ -1,3 +1,4 @@
+import { CUTOFF_PATTERN } from '../util/cutoff.js';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,6 +53,7 @@ export const PROFILE_SCHEMA = {
       },
     },
     bulkThreshold: { type: 'integer', minimum: 0 },
+    modifiedSince: { type: 'string', pattern: CUTOFF_PATTERN },
     safetyFloorPct: { type: 'number', minimum: 0, maximum: 100 },
     prune: {
       type: 'boolean',

@@ -17,6 +17,7 @@ import type { FilesStage, FilesStageContext } from '../runner/run.js';
 import { downloadBlob } from './download.js';
 import { insideDir, safeFileName, withExtension } from './naming.js';
 import { isSalesforceId } from '../util/sf-id.js';
+import { soqlDateTime } from '../util/cutoff.js';
 import { NOOP_LOGGER } from '../log/logger.js';
 import { REGISTRY } from '../discovery/classify.js';
 import { readDriven } from '../query/driven.js';
@@ -65,8 +66,9 @@ function inList(field: string, values: string[]): string {
   return `${field} IN (${values.map((v) => soqlString(v.toUpperCase())).join(', ')})`;
 }
 
-export function contentVersionFilter(cfg: FilesConfig): string | undefined {
+export function contentVersionFilter(cfg: FilesConfig, cutoffAt?: Date): string | undefined {
   const parts: string[] = [];
+  if (cutoffAt) parts.push(`LastModifiedDate >= ${soqlDateTime(cutoffAt)}`);
   if (cfg.latestOnly !== false) parts.push('IsLatest = true');
   if (cfg.maxSizeBytes !== undefined) parts.push(`ContentSize <= ${Math.trunc(cfg.maxSizeBytes)}`);
   if (cfg.includeTypes?.length) parts.push(inList('FileType', cfg.includeTypes));
@@ -90,8 +92,14 @@ function attachmentAllowed(name: string, cfg: FilesConfig): boolean {
 type Rejected = { count: number };
 
 /** Pages of ContentVersion rows: all of them, or (linked scope) those of the given documents, 200 at a time. */
-async function* contentVersionPages(conn: SafeConnection, cfg: FilesConfig, docIds: string[] | undefined, signal?: AbortSignal): AsyncGenerator<Cell[][]> {
-  const filter = contentVersionFilter(cfg);
+async function* contentVersionPages(
+  conn: SafeConnection,
+  cfg: FilesConfig,
+  docIds: string[] | undefined,
+  cutoffAt: Date | undefined,
+  signal?: AbortSignal,
+): AsyncGenerator<Cell[][]> {
+  const filter = contentVersionFilter(cfg, cutoffAt);
   if (!docIds) {
     for await (const item of readRestKeyset(conn, { object: 'ContentVersion', fields: CV_FIELDS, ...(filter ? { where: filter } : {}), signal })) yield item.batch.rows;
     return;
@@ -103,8 +111,15 @@ async function* contentVersionPages(conn: SafeConnection, cfg: FilesConfig, docI
   }
 }
 
-async function* listContentVersions(conn: SafeConnection, cfg: FilesConfig, rejected: Rejected, docIds: string[] | undefined, signal?: AbortSignal): AsyncGenerator<FileItem> {
-  for await (const rows of contentVersionPages(conn, cfg, docIds, signal)) {
+async function* listContentVersions(
+  conn: SafeConnection,
+  cfg: FilesConfig,
+  rejected: Rejected,
+  docIds: string[] | undefined,
+  cutoffAt: Date | undefined,
+  signal?: AbortSignal,
+): AsyncGenerator<FileItem> {
+  for await (const rows of contentVersionPages(conn, cfg, docIds, cutoffAt, signal)) {
     for (const r of rows) {
       const [id, docId, title, pathOnClient, ext, fileType, size, checksum] = r;
       if (!isSalesforceId(id) || !isSalesforceId(docId)) {
@@ -134,9 +149,14 @@ async function* listAttachments(
   cfg: FilesConfig,
   rejected: Rejected,
   keep: (parentId: string) => boolean,
+  cutoffAt: Date | undefined,
   signal?: AbortSignal,
 ): AsyncGenerator<FileItem> {
-  const where = cfg.maxSizeBytes !== undefined ? `BodyLength <= ${Math.trunc(cfg.maxSizeBytes)}` : undefined;
+  const parts = [
+    cfg.maxSizeBytes !== undefined ? `BodyLength <= ${Math.trunc(cfg.maxSizeBytes)}` : undefined,
+    cutoffAt ? `LastModifiedDate >= ${soqlDateTime(cutoffAt)}` : undefined,
+  ].filter((x): x is string => !!x);
+  const where = parts.length ? parts.join(' AND ') : undefined;
   for await (const item of readRestKeyset(conn, { object: 'Attachment', fields: ATT_FIELDS, ...(where ? { where } : {}), signal })) {
     for (const r of item.batch.rows) {
       const [id, parentId, name, , size] = r;
@@ -280,14 +300,14 @@ export function createFilesStage(opts: { sleep?: (ms: number) => Promise<void> }
       );
     }
     if (!selection || selection.docIds.length > 0) {
-      for await (const it of listContentVersions(conn, fcfg, rejected, selection?.docIds, signal)) items.push(it);
+      for await (const it of listContentVersions(conn, fcfg, rejected, selection?.docIds, ctx.cutoffAt, signal)) items.push(it);
     }
     if (fcfg.attachments !== false) {
       const keep = (parentId: string) => {
         attachmentsSeen++;
         return !linked || journal.wasExported(parentId);
       };
-      for await (const it of listAttachments(conn, fcfg, rejected, keep, signal)) items.push(it);
+      for await (const it of listAttachments(conn, fcfg, rejected, keep, ctx.cutoffAt, signal)) items.push(it);
     }
     if (rejected.count > 0) {
       emit({

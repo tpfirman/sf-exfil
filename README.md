@@ -92,6 +92,7 @@ Other `sf exfil run` options:
 - `--include-deleted`: include deleted and archived records.
 - `--text-columns`: store every column as text instead of typed columns.
 - `--no-files`: skip Files, Notes and Attachments.
+- `--modified-since <date|period>`: only records modified on or after a date (`2024-01-01`, UTC) or within a period back from the start of the run (`365d`, `24m`, `2y`). sf-exfil filters on `LastModifiedDate`, or `SystemModstamp`, or `CreatedDate` (history objects), whichever an object has first. Objects with no date field are exported in full, and the summary and manifest say which. Expected counts are filtered the same way. Files are filtered by their own `LastModifiedDate`. A resumed run keeps the cut-off it started with.
 - `--files-scope linked`: download only files attached to records this export includes (see below). The default, `all`, downloads every file in the org.
 - `--fresh`: start over instead of continuing an interrupted or partial run in the output folder.
 - `--resume <folder>`: continue the export in that folder with the settings it started with (see below).

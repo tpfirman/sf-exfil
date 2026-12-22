@@ -69,6 +69,7 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
 - Setup objects with a `DurableId` field (`ApexPageInfo`, `AppDefinition`) give every row the placeholder Id `000000000000000AAA`. The planner sets `idIsKey: false`, so they are read unordered and written with `key: null` (no dedupe).
 - Bulk 2.0 pages (`maxRecords`, default 25k) are buffered and yielded whole with `nextLocator`. A body-stream failure refetches the same page. Use `stream.pipeline`, not `.pipe()`, or source errors hang the parser.
 - The planner uses REST below 50k approximate records, when the count is unknown, or when Bulk is unsupported. It switches to Bulk when the REST URL would be too long. It reports a `PlanProblem` (field `problem`) when an object is too wide for one query.
+- `cfg.modifiedSince` (`util/cutoff.ts`): a date or a `Nd/Nm/Ny` period, resolved in `planExport` (relative to the resumed run's `startedAt` on resume, so the window doesn't slide). `planObject` adds `<LastModifiedDate|SystemModstamp|CreatedDate> >= <literal>` to `where` (parenthesised with any `requiredFilter`), so the count, REST and Bulk all filter. The literal comes from a `Date`, never user text. Plans record `cutoffField` or `cutoffNote`; the manifest gets `cutoff`.
 - Deferred: the CSV fast path (piping Bulk CSV straight into the zip writer). Today everything is parsed and re-stringified.
 
 ## Writers

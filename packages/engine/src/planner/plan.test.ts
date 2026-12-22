@@ -42,6 +42,39 @@ describe('planObject', () => {
     expect(isPlanProblem(p)).toBe(true);
   });
 
+  it('filters on the first date field an object has when a cut-off is set', () => {
+    const at = new Date('2024-01-01T00:00:00.000Z');
+    const both = d('X__c', [f('Id', 'id'), f('CreatedDate', 'datetime'), f('SystemModstamp', 'datetime'), f('LastModifiedDate', 'datetime')]);
+    const p = planObject(classifyObject(g('X__c')), both, 5, { cutoffAt: at }) as ObjectPlan;
+    expect(p.where).toBe('LastModifiedDate >= 2024-01-01T00:00:00Z');
+    expect(p.soql).toBe('SELECT Id, CreatedDate, SystemModstamp, LastModifiedDate FROM X__c WHERE LastModifiedDate >= 2024-01-01T00:00:00Z');
+    expect(p.cutoffField).toBe('LastModifiedDate');
+    // History objects only have CreatedDate.
+    const hist = planObject(classifyObject(g('AccountHistory')), d('AccountHistory', [f('Id', 'id'), f('CreatedDate', 'datetime')]), 5, { cutoffAt: at }) as ObjectPlan;
+    expect(hist.cutoffField).toBe('CreatedDate');
+    // A field with the name but another type doesn't count.
+    const none = planObject(classifyObject(g('Y__c')), d('Y__c', [f('Id', 'id'), f('LastModifiedDate', 'string')]), 5, { cutoffAt: at }) as ObjectPlan;
+    expect(none.where).toBeUndefined();
+    expect(none.cutoffNote).toMatch(/exported in full/);
+    expect((planObject(account, ACCOUNT, 5) as ObjectPlan).cutoffNote).toBeUndefined();
+  });
+
+  it('exports a driven object in full under a cut-off, and says so', () => {
+    const cdl = classifyObject(g('ContentDocumentLink'));
+    const desc = d('ContentDocumentLink', [f('Id', 'id'), f('LinkedEntityId', 'reference'), f('SystemModstamp', 'datetime')]);
+    const p = planObject(cdl, desc, undefined, { cutoffAt: new Date('2024-01-01T00:00:00.000Z') }) as ObjectPlan;
+    expect(p.api).toBe('driven');
+    expect(p.where).toBeUndefined();
+    expect(p.cutoffNote).toMatch(/exported in full/);
+    expect((planObject(cdl, desc, undefined) as ObjectPlan).cutoffNote).toBeUndefined();
+  });
+
+  it('combines a cut-off with a required filter', () => {
+    const kav = classifyObject(g('Knowledge__kav'));
+    const p = planObject(kav, d('Knowledge__kav', [f('Id', 'id'), f('LastModifiedDate', 'datetime')]), 5, { cutoffAt: new Date('2025-06-30T12:00:00.000Z') }) as ObjectPlan;
+    expect(p.where).toBe("(PublishStatus = 'Online') AND (LastModifiedDate >= 2025-06-30T12:00:00Z)");
+  });
+
   it('carries includeDeleted', () => {
     expect((planObject(account, ACCOUNT, 1, { includeDeleted: true }) as ObjectPlan).includeDeleted).toBe(true);
   });

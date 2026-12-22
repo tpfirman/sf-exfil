@@ -66,6 +66,9 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     'include-deleted': Flags.boolean({ summary: 'Include deleted/archived records.' }),
     'text-columns': Flags.boolean({ summary: 'Store every column as text instead of typed columns.' }),
     files: Flags.boolean({ allowNo: true, summary: 'Download Files, Notes and Attachments (default on).' }),
+    'modified-since': Flags.string({
+      summary: 'Only export records modified on or after this: a date (2024-01-01, UTC) or a period back from now (365d, 24m, 2y).',
+    }),
     'files-scope': Flags.string({
       options: ['all', 'linked'],
       summary: 'Which files to download: every file in the org (default), or only those attached to records this export includes.',
@@ -74,7 +77,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     resume: Flags.directory({
       exists: true,
       summary: 'Continue the export in this output folder, with the settings it started with.',
-      exclusive: ['profile', 'preset', 'objects', 'exclude', 'history', 'writer', 'output-dir', 'base-name', 'encrypt', 'include-deleted', 'text-columns', 'files', 'files-scope', 'prune'],
+      exclusive: ['profile', 'preset', 'objects', 'exclude', 'history', 'writer', 'output-dir', 'base-name', 'encrypt', 'include-deleted', 'text-columns', 'files', 'files-scope', 'modified-since', 'prune'],
     }),
     prune: Flags.boolean({ summary: 'Drop tables and downloaded files left from earlier runs for objects no longer selected (database outputs).' }),
     verbose: Flags.boolean({ summary: 'Show every object start and page, and the run log from info up (default: warnings and errors).' }),
@@ -119,6 +122,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
       'include-deleted'?: boolean;
       'text-columns'?: boolean;
       files?: boolean;
+      'modified-since'?: string;
       'files-scope'?: 'all' | 'linked';
       fresh?: boolean;
       verbose?: boolean;
@@ -136,6 +140,7 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
     if (f['include-deleted']) profile.includeDeleted = true;
     if (f['text-columns']) profile.columnMode = 'text';
     if (f.prune) profile.prune = true;
+    if (f['modified-since']) profile.modifiedSince = f['modified-since'];
     if (f.files !== undefined) profile.files = { ...(profile.files ?? { enabled: true }), enabled: f.files };
     profile.files ??= { enabled: true };
     if (f['files-scope'] !== undefined) profile.files = { ...profile.files, scope: f['files-scope'] };
@@ -266,6 +271,10 @@ For encrypted output the password is read from ${PASSWORD_ENV} or prompted for (
       })),
       columns: ['object', 'status', 'api', 'expected', 'exported', 'delta', 'notes'],
     });
+    if (m.cutoff) {
+      const full = m.objects.filter((o) => o.cutoffNote).map((o) => o.name);
+      this.log(`\nOnly records modified since ${m.cutoff.at}${m.cutoff.source === 'relative' ? ` (${m.cutoff.value})` : ''}.` + (full.length ? ` Exported in full (no date field): ${full.join(', ')}.` : ''));
+    }
     if (m.notExported.length > 0) {
       this.log('\nNot exported:');
       for (const n of m.notExported) this.log(`  ${n.name}: ${n.reason}`);

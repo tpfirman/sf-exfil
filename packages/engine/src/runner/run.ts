@@ -29,6 +29,7 @@ import type { ObjectStatusEntry, Writer } from '../writers/types.js';
 import { CONFIG_DEFAULTS, type RunConfig } from './config.js';
 import { Journal, PARTIAL_RESUME_WINDOW_MS, type ObjectRow, type RunStatus } from './journal.js';
 import { resumeKey, workDirOf } from './resume.js';
+import { type Cutoff, resolveCutoff } from '../util/cutoff.js';
 import { runPool } from './pool.js';
 import { Activity, duration, startHeartbeat } from './activity.js';
 import { createLogger, currentLogObject, type LogLevel, type LogRecord, type Logger, type LogSink, NOOP_LOGGER, withLogObject } from '../log/logger.js';
@@ -101,6 +102,8 @@ export type FilesStageContext = {
   shouldPause: () => boolean;
   /** API calls left before the safety floor (measured), or undefined if the allowance is unknown. */
   apiHeadroom: () => number | undefined;
+  /** The "modified since" cut-off, when one is in force: files are filtered by LastModifiedDate too. */
+  cutoffAt?: Date;
   log?: Logger;
 };
 export type FilesStage = (ctx: FilesStageContext) => Promise<Manifest['files']>;
@@ -180,7 +183,7 @@ async function exactCount(
   }
 }
 
-export type PlanDeps = Pick<RunDeps, 'conn' | 'org' | 'signal' | 'onEvent' | 'cacheDir' | 'tuning'> & { log?: Logger };
+export type PlanDeps = Pick<RunDeps, 'conn' | 'org' | 'signal' | 'onEvent' | 'cacheDir' | 'tuning' | 'now'> & { log?: Logger };
 
 /** What an export will do, computed without writing anything: the Review screen and `runExport` share it. */
 export type ExportPlan = {
@@ -196,6 +199,8 @@ export type ExportPlan = {
    */
   budgetProblem?: string;
   planOpts: PlanOptions;
+  /** The "modified since" cut-off in force, resolved to a timestamp. */
+  cutoff?: Manifest['cutoff'];
   /**
    * Planning an export that resumes: objects the settings select now that the resumed run did not
    * include. They are exported by the next run that starts from scratch.
@@ -209,6 +214,11 @@ export type PlanSelection = {
    * the list it started with). Objects that are gone are reported as not exported.
    */
   objects?: string[];
+  /**
+   * Resolve a relative cut-off (`365d`) from this time instead of now: a resumed run uses the
+   * time it first started, so its window doesn't slide.
+   */
+  cutoffBase?: Date;
 };
 
 /**
@@ -224,6 +234,14 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
     warnings.push(message);
     emit({ type: 'warning', message });
   };
+  let cutoff: Cutoff | undefined;
+  if (cfg.modifiedSince) {
+    try {
+      cutoff = resolveCutoff(cfg.modifiedSince, sel.cutoffBase ?? (deps.now ?? (() => new Date()))());
+    } catch (e) {
+      throw new SfExfilError(`Modified since: ${(e as Error).message}`);
+    }
+  }
   const floor = new SafetyFloor(cfg.safetyFloorPct ?? CONFIG_DEFAULTS.safetyFloorPct);
   const unsubscribe = conn.onApiUsage((u) => floor.update(u));
   try {
@@ -316,6 +334,7 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
       includeFormula: cfg.includeFormula,
       restPageSize: deps.tuning?.restPageSize,
       bulkMaxRecords: deps.tuning?.bulkMaxRecords,
+      ...(cutoff ? { cutoffAt: cutoff.at } : {}),
       drivenKeys: Object.fromEntries(
         selected
           .map((n) => byName.get(n)?.drivenBy?.keyObject)
@@ -323,6 +342,7 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
           .map((k) => [k, byName.get(k)?.approxCount ?? 0]),
       ),
     };
+    if (cutoff) log.info(`Only records modified since ${cutoff.at.toISOString()}${cutoff.source === 'relative' ? ` (${cfg.modifiedSince})` : ''}.`);
     // /limits/recordCount omits some objects (e.g. field history, which can be huge). Count those
     // exactly so the REST-vs-Bulk choice is informed; one API call each.
     const counted = new Map<string, number>();
@@ -377,6 +397,7 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
       warnings,
       ...(budgetProblem ? { budgetProblem } : {}),
       planOpts,
+      ...(cutoff && cfg.modifiedSince ? { cutoff: { value: cfg.modifiedSince, at: cutoff.at.toISOString(), source: cutoff.source } } : {}),
       ...(newSinceStart?.length ? { newSinceStart } : {}),
     };
   } finally {
@@ -554,7 +575,7 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps, ins: Instruments)
   })();
 
   try {
-    const planned = await planExport(cfg, { ...deps, onEvent: emit, log: ins.log }, peek?.resumable ? { objects: peek.objects } : {});
+    const planned = await planExport(cfg, { ...deps, onEvent: emit, log: ins.log }, peek?.resumable ? { objects: peek.objects, cutoffBase: new Date(peek.run.startedAt) } : {});
     warnings.push(...planned.warnings);
     const { plans, notExported, budget, perms, limits, planOpts } = planned;
     floor.updateFromLimits(limits);
@@ -712,6 +733,7 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps, ins: Instruments)
               emit: (e) => (e.type === 'warning' ? warn(e.message) : emit(e)),
               shouldPause: () => floor.breached || signal?.aborted === true,
               apiHeadroom: () => floor.headroom,
+              ...(planned.cutoff ? { cutoffAt: new Date(planned.cutoff.at) } : {}),
               log: ins.log,
             });
             if (floor.breached) stopReason = 'API safety floor reached during file downloads.';
@@ -758,6 +780,7 @@ async function runExportPrivate(cfg: RunConfig, deps: RunDeps, ins: Instruments)
           notExported,
           filesManifest,
           outputs: [writer.outputPath],
+          cutoff: planned.cutoff,
         });
 
         if (stopReason) {
@@ -1054,6 +1077,7 @@ function buildManifest(i: {
   notExported: Manifest['notExported'];
   filesManifest: Manifest['files'];
   outputs: string[];
+  cutoff: Manifest['cutoff'];
 }): Manifest {
   const rows = new Map(i.objectRows.map((r) => [r.object, r]));
   const { outDir: _o, ...options } = i.cfg;
@@ -1071,6 +1095,8 @@ function buildManifest(i: {
       exported,
       ...(expected !== null ? { delta: exported - expected } : {}),
       ...(expected !== null && exported !== expected && REGISTRY.countUnreliable[p.object] ? { countNote: REGISTRY.countUnreliable[p.object] } : {}),
+      ...(p.cutoffField ? { cutoffField: p.cutoffField } : {}),
+      ...(p.cutoffNote ? { cutoffNote: p.cutoffNote } : {}),
       ...(p.api === 'driven' ? { countNote: `${p.object} can't be counted without a filter on ${p.drivenBy?.keyObject ?? 'its key object'} IDs.` } : {}),
       fieldsExported: p.fields.length,
       fieldsSkipped: p.skipped,
@@ -1097,6 +1123,7 @@ function buildManifest(i: {
     apiCallsUsed: i.deps.conn.requestCount,
     objects,
     notExported: i.notExported,
+    ...(i.cutoff ? { cutoff: i.cutoff } : {}),
     ...(i.filesManifest ? { files: i.filesManifest } : {}),
     notes: [LIVE_ORG_NOTE, ...(i.cfg.writer === 'csv-zip' ? [CSV_FORMULA_NOTE] : [])],
   };

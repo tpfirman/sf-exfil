@@ -61,6 +61,13 @@ export type RunConfig = {
   safetyFloorPct?: number;
   files?: FilesConfig;
   /**
+   * Only export records modified on or after this: a date (`2024-01-01`, UTC) or a period back
+   * from the run's start (`365d`, `24m`, `2y`). Filters on LastModifiedDate, else SystemModstamp,
+   * else CreatedDate; objects with none are exported in full. With files scope "all", files are
+   * filtered by their LastModifiedDate too.
+   */
+  modifiedSince?: string;
+  /**
    * When the run finishes, drop tables this tool created in earlier runs for objects that are no
    * longer selected, and delete downloaded files that are no longer part of the export. Database
    * outputs only (a CSV zip is always a fresh snapshot). Default false.

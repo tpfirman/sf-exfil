@@ -16,6 +16,10 @@ export type ObjectManifest = {
   delta?: number;
   /** Why expected and exported may differ for this object, when Salesforce's COUNT() is known to over-count. */
   countNote?: string;
+  /** The date field the "modified since" cut-off filtered on. */
+  cutoffField?: string;
+  /** Why the cut-off didn't apply (no date field: exported in full). */
+  cutoffNote?: string;
   fieldsExported?: number;
   fieldsSkipped?: SkippedField[];
   error?: string;
@@ -68,6 +72,8 @@ export type Manifest = {
   apiCallsUsed: number;
   objects: ObjectManifest[];
   notExported: Array<{ name: string; reason: string }>;
+  /** Only records modified on or after `at` were exported; `value` is the setting as given (`2024-01-01`, `365d`). Expected counts are filtered too. */
+  cutoff?: { value: string; at: string; source: 'fixed' | 'relative' };
   files?: FilesManifest;
   /** Tables dropped because their objects are no longer selected (`prune`). */
   pruned?: string[];

@@ -40,6 +40,7 @@ describe('allowlist: permitted reads', () => {
     "SELECT Id FROM Account WHERE Name = 'Update Viewstat'",
     "SELECT Id FROM Account WHERE Description = 'it\\'s for update'",
     'SELECT Id, ViewCount__c FROM Account WHERE Name LIKE \'Format%\'',
+    "SELECT Id FROM Account WHERE (Name = 'for update') AND (LastModifiedDate >= 2024-01-01T00:00:00Z) ORDER BY Id LIMIT 2000",
   ])('SOQL whose literals mention a blocked clause: %s', (soql) => {
     allowed({ method: 'GET', path: `${V}/query?q=${encodeURIComponent(soql)}` });
     allowed({ method: 'POST', path: `${V}/jobs/query`, body: j({ operation: 'query', query: soql }) });

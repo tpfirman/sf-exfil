@@ -788,3 +788,51 @@ describe('run log', () => {
     expect(second.status).toBe('complete');
   });
 });
+
+describe('modified since', () => {
+  function dated() {
+    const o = org();
+    o.add({
+      describe: { name: 'Deal__c', label: 'Deal', custom: true, queryable: true, fields: fields(['Id', 'id'], ['Name', 'string'], ['LastModifiedDate', 'datetime']) },
+      // a0X…1–3 are old, 4–8 are from 2026.
+      records: makeRecords('a0X', 8, (i) => ({ Name: `Deal ${i}`, LastModifiedDate: i < 3 ? '2025-01-01T00:00:00.000Z' : `2026-03-0${i}T00:00:00.000Z` })),
+    });
+    o.add({ describe: { name: 'Plain__c', label: 'Plain', custom: true, queryable: true, fields: fields(['Id', 'id'], ['Name', 'string']) }, records: makeRecords('a0Y', 3) });
+    return o;
+  }
+
+  it('exports only records modified since a date, with filtered expected counts', async () => {
+    const r = await runExport(cfg({ preset: 'none', objects: ['Deal__c', 'Plain__c'], modifiedSince: '2026-01-01' }), deps(dated()));
+    expect(r.status).toBe('complete');
+    expect(r.manifest.cutoff).toEqual({ value: '2026-01-01', at: '2026-01-01T00:00:00.000Z', source: 'fixed' });
+    const deal = r.manifest.objects.find((x) => x.name === 'Deal__c');
+    expect(deal).toMatchObject({ exported: 5, expected: 5, cutoffField: 'LastModifiedDate' });
+    expect(deal?.soql).toContain('WHERE LastModifiedDate >= 2026-01-01T00:00:00Z');
+    expect(r.manifest.objects.find((x) => x.name === 'Plain__c')).toMatchObject({ exported: 3, cutoffNote: expect.stringMatching(/in full/) });
+    expect(readSqliteTable(path.join(dir, 'out', 'export.sqlite'), 'Deal__c').rows).toHaveLength(5);
+  });
+
+  it('keeps the window of a relative cut-off when a run is resumed later', async () => {
+    const o = dated();
+    const c = cfg({ preset: 'none', objects: ['Deal__c'], modifiedSince: '30d' });
+    const ac = new AbortController();
+    const start = new Date('2026-03-31T00:00:00.000Z');
+    const first = await runExport(c, {
+      ...deps(o, { now: () => start }),
+      signal: ac.signal,
+      onEvent: (e) => {
+        if (e.type === 'progress' && e.object === 'Deal__c' && e.rows >= 2) ac.abort();
+      },
+    });
+    expect(first.status).toBe('paused');
+    // Five days later, "30d" would start on 6 March; the resumed run keeps 1 March.
+    const second = await runExport(c, deps(o, { now: () => new Date('2026-04-05T00:00:00.000Z') }));
+    expect(second.manifest.run.resumed).toBe(true);
+    expect(second.manifest.cutoff?.at).toBe('2026-03-01T00:00:00.000Z');
+    expect(second.manifest.objects[0]).toMatchObject({ exported: 5, expected: 5 });
+  });
+
+  it('refuses a cut-off in the future', async () => {
+    await expect(runExport(cfg({ preset: 'none', objects: ['Deal__c'], modifiedSince: '2999-01-01' }), deps(dated()))).rejects.toThrow(/future/);
+  });
+});
