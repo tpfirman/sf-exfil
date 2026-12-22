@@ -14,8 +14,14 @@ export type FakeObject = {
   bulkUnsupported?: boolean;
   /** Reject ORDER BY Id, like Event Monitoring logs and FormulaFunction. */
   unsortable?: boolean;
+  /** Refuse queries without `<field> IN (…)` or `<field> = …`, as Salesforce does for ContentDocumentLink. */
+  requireFilterOn?: string;
   /** Make every SELECT on this object fail with this error. */
   queryError?: { status: number; errorCode: string; message: string };
+  /** What COUNT() reports, instead of the number of records (to fake a large object cheaply). */
+  count?: number;
+  /** Make COUNT() on this object fail with this error (as RecordActionHistory's 500 does). */
+  countError?: { status: number; errorCode: string; message: string };
 };
 
 type Job = { id: string; object: string; fields: string[]; state: string; polls: number; createdRecords: FakeRecord[]; deleted: boolean };
@@ -101,11 +107,29 @@ export class FakeOrg {
     return this.#ok({
       hasErrors: false,
       results: batchRequests.map((b) => {
+        const q = /\/(?:query|queryAll)\?q=([^&]+)/.exec(b.url)?.[1];
+        if (q !== undefined) {
+          const n = this.#countOf(decodeURIComponent(q.replace(/\+/g, ' ')));
+          return typeof n === 'number'
+            ? { statusCode: 200, result: { totalSize: n, done: true, records: [] } }
+            : { statusCode: n.status, result: [{ errorCode: n.errorCode, message: n.message }] };
+        }
         const name = /sobjects\/([^/]+)\/describe/.exec(b.url)?.[1] ?? '';
         const o = this.objects.get(decodeURIComponent(name));
         return o ? { statusCode: 200, result: o.describe } : { statusCode: 404, result: [{ message: 'not found' }] };
       }),
     });
+  }
+
+  /** `SELECT COUNT() FROM X [WHERE …]`: the count, or the error Salesforce would return. */
+  #countOf(soql: string): number | { status: number; errorCode: string; message: string } {
+    const count = /^SELECT COUNT\(\) FROM (\w+)(?: WHERE (.+))?$/.exec(soql);
+    const o = count ? this.objects.get(count[1] ?? '') : undefined;
+    if (!count || !o) return { status: 400, errorCode: 'INVALID_TYPE', message: 'nope' };
+    if (o.countError) return { status: o.countError.status, errorCode: o.countError.errorCode, message: o.countError.message };
+    if (o.count !== undefined) return o.count;
+    const preds = whereToPredicates(count[2]);
+    return o.records.filter((r) => preds.every((p) => p(r))).length;
   }
 
   #select(soql: string): { object: FakeObject; fields: string[]; rows: FakeRecord[]; limit?: number } | Response {
@@ -114,6 +138,9 @@ export class FakeOrg {
     const object = this.objects.get(m[2] ?? '');
     if (!object) return this.#ok([{ errorCode: 'INVALID_TYPE', message: `sObject type '${m[2]}' is not supported.` }], 400);
     if (object.queryError) return this.#ok([object.queryError], object.queryError.status);
+    if (object.requireFilterOn && !new RegExp(`\\b${object.requireFilterOn} (IN|=)`).test(m[3] ?? '')) {
+      return this.#ok([{ errorCode: 'MALFORMED_QUERY', message: `Implementation restriction: ${m[2]} requires a filter by a single Id on ${object.requireFilterOn}` }], 400);
+    }
     const preds = whereToPredicates(m[3]);
     const sorted = [...object.records].sort((a, b) => String(a['Id']).localeCompare(String(b['Id'])));
     const rows = sorted.filter((r) => preds.every((p) => p(r)));
@@ -122,13 +149,9 @@ export class FakeOrg {
 
   #query(soql: string): Response {
     if (soql.startsWith('SELECT PermissionsViewAllData')) return this.#ok({ totalSize: 1, done: true, records: [{ attributes: {}, ...this.perms }] });
-    const count = /^SELECT COUNT\(\) FROM (\w+)(?: WHERE (.+))?$/.exec(soql);
-    if (count) {
-      const o = this.objects.get(count[1] ?? '');
-      const preds = whereToPredicates(count[2]);
-      return o
-        ? this.#ok({ totalSize: o.records.filter((r) => preds.every((p) => p(r))).length, done: true, records: [] })
-        : this.#ok([{ errorCode: 'INVALID_TYPE', message: 'nope' }], 400);
+    if (/^SELECT COUNT\(\) FROM /.test(soql)) {
+      const n = this.#countOf(soql);
+      return typeof n === 'number' ? this.#ok({ totalSize: n, done: true, records: [] }) : this.#ok([{ errorCode: n.errorCode, message: n.message }], n.status);
     }
     const sel = this.#select(soql);
     if (sel instanceof Response) return sel;

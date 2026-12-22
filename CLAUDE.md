@@ -56,7 +56,9 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
   - `countUnreliable` lists objects whose `COUNT()` disagrees with `SELECT` (`DeleteEvent`, `RecordType`). The manifest records the note as `countNote`.
 - The planner's `COUNT()` is advisory. Any `ApiError` (including a 500 from `COUNT()` on `RecordActionHistory`) leaves the count unknown instead of stopping the run.
 - Categories are standard, custom, managed (namespace from `ns__X__c`), history (included in "business"), system (hidden), and bigObject, external and unsupported (never exported).
-- `ContentDocumentLink` is never exported as a plain object. The files pipeline queries it in LinkedEntityId batches.
+- `ContentDocumentLink` can only be queried filtered on `ContentDocumentId`. The registry's `drivenBy` marks it, the planner gives it `api: 'driven'`, and `query/driven.ts` pages ContentDocument IDs (keyset) and queries 200 at a time (checkpoint `{kind: 'driven', lastKeyId}`). No `COUNT()` is possible, so `expected` is null with a `countNote`. The files pipeline uses the same reader for `_file_links`.
+- History parents: `classifyAll` sets `historyOf` on `history` objects from their name (`XFieldHistory`/`XHistory` → `X`, `X__History` → `X__c`), only when that object exists. The registry's `historyParents` covers exceptions (`ActivityFieldHistory` → Task, Event). `applyHistoryRule` (`cfg.history`: `preset`/`selected`/`none`) runs in `planExport` after preset/objects/exclude; the UI's `selection.ts` keeps a copy that `logic.test.ts` checks against the engine.
+- `exactCounts` (discovery/describe.ts) counts 25 objects per `composite/batch` call; a failed sub-request gives `null`. The planner's uncounted pass and the UI's `POST /api/orgs/:org/counts` (names checked against the org's exportable objects, at most 2,000) use it.
 - `SafeConnection` reads the `Sforce-Limit-Info: api-usage=N/M` header on every response, so `SafetyFloor` tracks usage without spending calls on `/limits`. The parser must not match `per-app-api-usage`.
 - REST GET URLs are limited to about 16k, so a REST SOQL query must stay under `REST_SOQL_MAX` (12k). Bulk allows 100k. `splitFieldGroups` splits wide objects into groups that each start with Id.
 
@@ -141,7 +143,8 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
   - ContentNote (`SNOTE`) is saved as `.html`.
 - Downloads stream to `.part` and are renamed on success, with SHA-256 and MD5 computed. The MD5 is compared with `ContentVersion.Checksum`.
 - Per-file state lives in the journal, so a resume skips finished files that are still on disk (an encrypted output moves them into its zip, so they're downloaded again). A 4xx error fails that file only; auth, limit and network errors pause the run.
-- Metadata tables: `_files` (with `local_path`, `sha256`, `checksum_ok`) and `_file_links` (ContentDocumentLink queried as `ContentDocumentId IN (…)` in batches of 200).
+- Metadata tables: `_files` (with `local_path`, `sha256`, `checksum_ok`) and `_file_links` (ContentDocumentLink queried as `ContentDocumentId IN (…)` in batches of 200). The SQLite and DuckDB writers create the view `_file_records` (record → file, `writers/file-views.ts`) at close when `_files` exists, and drop it before replacing a meta table. CSV zips get `README-files.txt` instead. The manifest's `files.layout`/`files.tables` describe them.
+- `files.scope: 'linked'`: while objects export, the runner writes each page's IDs to the journal's `exported_id` table in the same transaction as the checkpoint (so they survive pause and resume; not for file objects or driven reads). The files stage reads all ContentDocumentLinks once (`selectLinkedDocuments`), keeps documents linked to an exported ID whose prefix isn't in `linkedIgnore` (default User, Group, ContentWorkspace, CollaborationGroup), and lists only their versions. Attachments are kept when `ParentId` was exported.
 - It warns if the user lacks "Query All Files". Stage warnings must go through the context `emit`, which routes them to the manifest.
 
 ## CLI (packages/plugin)

@@ -1,5 +1,5 @@
 import { profileSelection } from './selection.js';
-import type { LogSetting, OrgObject, Profile } from './types.js';
+import type { HistoryRule, LogSetting, OrgObject, Profile } from './types.js';
 
 export type Step = 'org' | 'data' | 'options' | 'destination' | 'review' | 'progress' | 'report';
 
@@ -20,12 +20,16 @@ export type Options = {
   includeFormula: boolean;
   columnMode: 'typed' | 'text';
   safetyFloorPct: number;
+  /** Which field history objects are exported (chosen on the Choose data step). */
+  history: HistoryRule;
   /** The run log's level (`~/.sf-exfil/logs/<alias>/`); debug also shows request lines in the live console. */
   logLevel: LogSetting;
   /** Only records modified since a date or within a recent period. */
   modified: ModifiedSince;
   files: {
     enabled: boolean;
+    /** Every file in the org, or only files attached to records this export includes. */
+    scope: 'all' | 'linked';
     latestOnly: boolean;
     attachments: boolean;
     /** Max file size in MB as typed; empty = no limit. */
@@ -70,9 +74,10 @@ export const DEFAULT_OPTIONS: Options = {
   includeFormula: true,
   columnMode: 'typed',
   safetyFloorPct: 20,
+  history: 'preset',
   logLevel: 'info',
   modified: MODIFIED_OFF,
-  files: { enabled: true, latestOnly: true, attachments: true, maxSizeMb: '', includeTypes: '', excludeTypes: '' },
+  files: { enabled: true, scope: 'all', latestOnly: true, attachments: true, maxSizeMb: '', includeTypes: '', excludeTypes: '' },
 };
 
 export const DEFAULT_DESTINATION: Destination = { writer: 'duckdb', outDir: '', baseName: '', encrypt: false, prune: false };
@@ -88,7 +93,7 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
   const exc = parseTypes(o.files.excludeTypes);
   return {
     targetOrg: org,
-    ...profileSelection(objects, selected),
+    ...profileSelection(objects, selected, o.history),
     includeDeleted: o.includeDeleted,
     includeFormula: o.includeFormula,
     columnMode: o.columnMode,
@@ -103,6 +108,7 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
     files: o.files.enabled
       ? {
           enabled: true,
+          ...(o.files.scope === 'linked' ? { scope: 'linked' as const } : {}),
           latestOnly: o.files.latestOnly,
           attachments: o.files.attachments,
           ...(o.files.maxSizeMb.trim() && Number.isFinite(mb) && mb > 0 ? { maxSizeBytes: Math.round(mb * 1024 * 1024) } : {}),
@@ -114,20 +120,27 @@ export function toProfile(org: string, objects: OrgObject[], selected: Set<strin
 }
 
 /** Wizard state from a saved profile (selection is resolved once the org's objects are loaded). */
-export function fromProfile(p: Profile): { org?: string; selection: Pick<Profile, 'preset' | 'objects' | 'exclude'>; options: Options; destination: Destination } {
+export function fromProfile(p: Profile): { org?: string; selection: Pick<Profile, 'preset' | 'objects' | 'exclude' | 'history'>; options: Options; destination: Destination } {
   const f = p.files;
   return {
     ...(p.targetOrg ? { org: p.targetOrg } : {}),
-    selection: { ...(p.preset ? { preset: p.preset } : {}), ...(p.objects ? { objects: p.objects } : {}), ...(p.exclude ? { exclude: p.exclude } : {}) },
+    selection: {
+      ...(p.preset ? { preset: p.preset } : {}),
+      ...(p.objects ? { objects: p.objects } : {}),
+      ...(p.exclude ? { exclude: p.exclude } : {}),
+      ...(p.history ? { history: p.history } : {}),
+    },
     options: {
       includeDeleted: p.includeDeleted ?? DEFAULT_OPTIONS.includeDeleted,
       includeFormula: p.includeFormula ?? DEFAULT_OPTIONS.includeFormula,
       columnMode: p.columnMode ?? DEFAULT_OPTIONS.columnMode,
       safetyFloorPct: p.safetyFloorPct ?? DEFAULT_OPTIONS.safetyFloorPct,
+      history: p.history ?? DEFAULT_OPTIONS.history,
       logLevel: p.logging?.level ?? DEFAULT_OPTIONS.logLevel,
       modified: modifiedFromValue(p.modifiedSince),
       files: {
         enabled: f?.enabled ?? true,
+        scope: f?.scope ?? 'all',
         latestOnly: f?.latestOnly ?? true,
         attachments: f?.attachments ?? true,
         maxSizeMb: f?.maxSizeBytes !== undefined ? String(Math.round((f.maxSizeBytes / 1024 / 1024) * 100) / 100) : '',

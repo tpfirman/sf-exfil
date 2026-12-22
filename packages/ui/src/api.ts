@@ -46,6 +46,9 @@ export function createApi(token: string, fetchImpl: typeof fetch = (...a) => fet
       req<{ orgs: OrgSummary[] }>('POST', '/orgs/login', { alias, ...(instanceUrl ? { instanceUrl } : {}) }),
     overview: (org: string) => req<Overview>('GET', `/orgs/${enc(org)}/overview`),
     objects: (org: string) => req<{ objects: OrgObject[] }>('GET', `/orgs/${enc(org)}/objects`),
+    /** Exact record counts, 25 objects per API call. */
+    counts: (org: string, objects: string[], includeDeleted: boolean) =>
+      req<{ counts: Record<string, number | null>; apiCalls: number }>('POST', `/orgs/${enc(org)}/counts`, { objects, includeDeleted }),
     defaults: (org: string, writer: string) =>
       req<{ outDir: string; baseName: string; writer: string }>('GET', `/defaults?org=${enc(org)}&writer=${enc(writer)}`),
     plan: (org: string, profile: Profile) => req<PlanSummary>('POST', '/plan', { org, profile }),

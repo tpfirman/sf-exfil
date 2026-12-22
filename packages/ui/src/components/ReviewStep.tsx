@@ -71,7 +71,7 @@ export function ReviewStep(props: {
               value={fmt(plan.budget.apiCalls)}
               sub={pct !== undefined ? `${pct < 1 ? '<1' : Math.round(pct)}% of today's remaining` : undefined}
             />
-            <Stat label="Files" value={profile.files?.enabled ? 'yes' : 'no'} sub={profile.files?.enabled ? 'counted when listed' : undefined} />
+            <Stat label="Files" value={profile.files?.enabled ? 'yes' : 'no'} sub={profile.files?.enabled ? (profile.files.scope === 'linked' ? 'attached to exported records; counted when listed' : 'all in the org; counted when listed') : undefined} />
           </div>
 
           <div className="card">
@@ -101,6 +101,16 @@ export function ReviewStep(props: {
                   {fullCount > 0 ? <span className="field-hint"> · {fullCount} object(s) without a date field are exported in full</span> : null}
                 </dd>
               </div>
+              {plan.config.history && plan.config.history !== 'preset' ? (
+                <div>
+                  <dt>Field history</dt>
+                  <dd>
+                    {plan.config.history === 'none'
+                      ? 'none'
+                      : `only for the selected objects (${fmt(plan.objects.filter((o) => /History$/.test(o.name)).length)} history objects)`}
+                  </dd>
+                </div>
+              ) : null}
             </dl>
           </div>
 

@@ -59,6 +59,16 @@ describe('planObject', () => {
     expect((planObject(account, ACCOUNT, 5) as ObjectPlan).cutoffNote).toBeUndefined();
   });
 
+  it('exports a driven object in full under a cut-off, and says so', () => {
+    const cdl = classifyObject(g('ContentDocumentLink'));
+    const desc = d('ContentDocumentLink', [f('Id', 'id'), f('LinkedEntityId', 'reference'), f('SystemModstamp', 'datetime')]);
+    const p = planObject(cdl, desc, undefined, { cutoffAt: new Date('2024-01-01T00:00:00.000Z') }) as ObjectPlan;
+    expect(p.api).toBe('driven');
+    expect(p.where).toBeUndefined();
+    expect(p.cutoffNote).toMatch(/exported in full/);
+    expect((planObject(cdl, desc, undefined) as ObjectPlan).cutoffNote).toBeUndefined();
+  });
+
   it('combines a cut-off with a required filter', () => {
     const kav = classifyObject(g('Knowledge__kav'));
     const p = planObject(kav, d('Knowledge__kav', [f('Id', 'id'), f('LastModifiedDate', 'datetime')]), 5, { cutoffAt: new Date('2025-06-30T12:00:00.000Z') }) as ObjectPlan;

@@ -1,4 +1,4 @@
-import type { SelectionPreset } from '../discovery/discover.js';
+import type { HistoryRule, SelectionPreset } from '../discovery/discover.js';
 import type { LogSetting } from '../log/logger.js';
 import type { ColumnMode, WriterId } from '../writers/types.js';
 
@@ -14,6 +14,16 @@ export type FilesConfig = {
   excludeTypes?: string[];
   /** Include legacy Attachment bodies (default true). */
   attachments?: boolean;
+  /**
+   * `all` (default): every file in the org. `linked`: only files attached to a record this export
+   * holds (ContentDocumentLink LinkedEntityId, or an Attachment's ParentId).
+   */
+  scope?: 'all' | 'linked';
+  /**
+   * With `linked`: objects whose links don't make a file relevant, because every file is linked to
+   * its owner (default User, Group, ContentWorkspace, CollaborationGroup).
+   */
+  linkedIgnore?: string[];
 };
 
 /** The run's log file (`~/.sf-exfil/logs/<alias>/run-<start>.log`). Not part of the resume key. */
@@ -33,6 +43,11 @@ export type RunConfig = {
   preset?: SelectionPreset;
   /** Objects to drop from the selection. */
   exclude?: string[];
+  /**
+   * Field history objects: `preset` (default) selects them like any other object, `selected` only
+   * those of the other selected objects, `none` none.
+   */
+  history?: HistoryRule;
   includeDeleted?: boolean;
   includeFormula?: boolean;
   columnMode?: ColumnMode;
