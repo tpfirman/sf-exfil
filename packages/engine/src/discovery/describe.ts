@@ -116,3 +116,36 @@ export async function approximateCounts(
   await flush();
   return counts;
 }
+
+export type CountRequest = { name: string; where?: string; includeDeleted?: boolean };
+
+/**
+ * Exact `COUNT()` for many objects, 25 per API call through composite/batch. A count is advisory:
+ * an object whose sub-request fails (some return a 500 for COUNT()) maps to null instead of failing
+ * the batch.
+ */
+export async function exactCounts(
+  conn: SafeConnection,
+  objects: CountRequest[],
+  opts: { signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {},
+): Promise<Map<string, number | null>> {
+  const out = new Map<string, number | null>();
+  for (let i = 0; i < objects.length; i += BATCH) {
+    const chunk = objects.slice(i, i + BATCH);
+    const results = await conn.compositeBatchGet(
+      chunk.map((o) => {
+        const soql = `SELECT COUNT() FROM ${o.name}${o.where ? ` WHERE ${o.where}` : ''}`;
+        return `${o.includeDeleted ? 'queryAll' : 'query'}?q=${encodeURIComponent(soql)}`;
+      }),
+      opts.signal,
+    );
+    chunk.forEach((o, j) => {
+      const r = results[j];
+      const total = (r?.result as { totalSize?: unknown } | undefined)?.totalSize;
+      out.set(o.name, r && r.statusCode >= 200 && r.statusCode < 300 && typeof total === 'number' ? total : null);
+    });
+    opts.onProgress?.(Math.min(i + BATCH, objects.length), objects.length);
+  }
+  return out;
+}
+

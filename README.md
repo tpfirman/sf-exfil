@@ -50,6 +50,11 @@ sf exfil ui -o myOrg     # with an org preselected
 ```
 
 The UI walks through choosing an org (or logging in to a new one), choosing objects, options, where to save, a review, live progress with pause/resume, and a report.
+- On Choose data:
+  - **Select all business data**, **Select everything** and **Clear all selections** change the selection in every section at once.
+  - **Hide empty objects** hides objects whose count is 0. Objects you selected stay selected while hidden.
+  - **Count unknown objects** gets exact counts for objects Salesforce gives no count for, or only an approximate 0. It costs one API call per 25 objects.
+  - The Field history section can export only the history of the objects you selected.
 - The Review screen shows the estimated API calls before anything runs, and refuses to start if the export wouldn't fit your org's remaining allowance.
 - Choices can be saved as profiles (`~/.sf-exfil/profiles`), which `sf exfil run --profile` also accepts.
 - The server listens on `127.0.0.1` only. Keep the link it prints to yourself: it opens a session.
@@ -91,6 +96,7 @@ Other `sf exfil run` options:
 - `--resume <folder>`: continue the export in that folder with the settings it started with (see below).
 - `--prune`: drop tables and downloaded files left from earlier runs for objects you no longer select (DuckDB and SQLite).
 - `--exclude`: leave objects out of a preset.
+- `--history selected|none`: export field history (`AccountHistory`, `Invoice__History` and so on) only for the objects you selected, or not at all. The default, `preset`, treats history objects like any other object. A history object is matched to its parent by name, so one whose parent can't be told from its name is left out under `selected`.
 
 `sf exfil run --help` lists them all. With `--encrypt`, the password comes from `SF_EXFIL_PASSWORD`, or you're asked for it twice.
 

@@ -55,6 +55,19 @@ describe('allowlist: permitted reads', () => {
       body: j({ operation: 'queryAll', query: '  select Id from Account', contentType: 'CSV', columnDelimiter: 'COMMA', lineEnding: 'LF' }),
     }));
 
+  it('composite batch of COUNT() queries', () =>
+    allowed({
+      method: 'POST',
+      path: `${V}/composite/batch`,
+      body: j({
+        haltOnError: false,
+        batchRequests: [
+          { method: 'GET', url: `${V}/query?q=${encodeURIComponent('SELECT COUNT() FROM Account')}` },
+          { method: 'GET', url: `${V}/queryAll?q=${encodeURIComponent("SELECT COUNT() FROM Task WHERE Subject = 'FOR UPDATE'")}` },
+        ],
+      }),
+    }));
+
   it('composite batch of GETs', () =>
     allowed({
       method: 'POST',
@@ -171,6 +184,14 @@ describe('allowlist: every write path is blocked', () => {
     ['SOQL UPDATE TRACKING', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM FAQ__kav WITH DATA CATEGORY Geo__c AT usa__c UPDATE TRACKING')}` }],
     ['SOQL FOR VIEW', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account LIMIT 1 FOR VIEW')}` }],
     ['SOQL FOR REFERENCE (queryAll)', { method: 'GET', path: `${V}/queryAll?q=${encodeURIComponent('SELECT Id FROM Account for   reference')}` }],
+    [
+      'composite COUNT() FOR UPDATE',
+      {
+        method: 'POST',
+        path: `${V}/composite/batch`,
+        body: j({ batchRequests: [{ method: 'GET', url: `${V}/query?q=${encodeURIComponent('SELECT COUNT() FROM Account FOR UPDATE')}` }] }),
+      },
+    ],
     ['SOQL FOR UPDATE', { method: 'GET', path: `${V}/query?q=${encodeURIComponent('SELECT Id FROM Account FOR UPDATE')}` }],
     ['SOQL clause after a literal', { method: 'GET', path: `${V}/query?q=${encodeURIComponent("SELECT Id FROM Account WHERE Name = 'it\\'s' FOR VIEW")}` }],
     ['SOQL clause with + spaces', { method: 'GET', path: `${V}/query?q=SELECT+Id+FROM+Account+FOR+VIEW` }],

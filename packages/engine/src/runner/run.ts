@@ -3,8 +3,8 @@ import path from 'node:path';
 import type { OrgInfo } from '../auth/org.js';
 import { DescribeCache } from '../discovery/cache.js';
 import { REGISTRY } from '../discovery/classify.js';
-import { describeObjects } from '../discovery/describe.js';
-import { discover, type DiscoveredObject, isExportable, selectPreset } from '../discovery/discover.js';
+import { describeObjects, exactCounts } from '../discovery/describe.js';
+import { applyHistoryRule, discover, type DiscoveredObject, isExportable, selectPreset } from '../discovery/discover.js';
 import { checkPermissions, type PermissionCheck } from '../discovery/preflight.js';
 import type { SObjectDescribe } from '../discovery/types.js';
 import { ApiError, ApiLimitError, AuthError, CancelledError, SfExfilError, WriteBlockedError } from '../errors.js';
@@ -255,7 +255,19 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
       const o = lower.get(n.toLowerCase());
       if (o) wanted.delete(o.name);
     }
-    let selected = [...wanted].sort();
+    const rule = cfg.history ?? 'preset';
+    if (rule !== 'preset') {
+      const listed = (cfg.objects ?? []).map((n) => lower.get(n.toLowerCase())).filter((o) => o?.category === 'history');
+      if (listed.length > 0) {
+        warn(
+          `Field history is set to "${rule}", so the history objects listed in objects were left to that rule: ${listed
+            .map((o) => o?.name)
+            .slice(0, 5)
+            .join(', ')}${listed.length > 5 ? ', …' : ''}.`,
+        );
+      }
+    }
+    let selected = [...applyHistoryRule(discovered.filter(isExportable), wanted, rule)].sort();
     let newSinceStart: string[] | undefined;
     if (sel.objects) {
       const keep = new Set<string>();
@@ -308,11 +320,23 @@ export async function planExport(cfg: RunConfig, deps: PlanDeps, sel: PlanSelect
     const counted = new Map<string, number>();
     const uncounted = selected.filter((n) => describes.has(n) && byName.get(n)?.approxCount === undefined && !byName.get(n)?.bulkUnsupported);
     if (uncounted.length > 0) log.info(`Counting ${uncounted.length} objects Salesforce has no approximate count for.`);
-    await runPool(uncounted, 4, async (n) => {
-      const o = byName.get(n) as DiscoveredObject;
-      const c = await exactCount(conn, { object: n, ...(o.requiredFilter ? { where: o.requiredFilter } : {}), includeDeleted: cfg.includeDeleted ?? false }, signal);
-      if (c !== null) counted.set(n, c);
-    });
+    if (uncounted.length > 0) {
+      try {
+        const exact = await exactCounts(
+          conn,
+          uncounted.map((n) => {
+            const o = byName.get(n) as DiscoveredObject;
+            return { name: n, ...(o.requiredFilter ? { where: o.requiredFilter } : {}), includeDeleted: cfg.includeDeleted ?? false };
+          }),
+          { signal },
+        );
+        for (const [n, c] of exact) if (c !== null) counted.set(n, c);
+      } catch (e) {
+        // Advisory, as for a single count: only auth, limit and network failures stop the run.
+        if (isFatal(e)) throw e;
+        log.warn(`Could not count objects without an approximate count (${errorSummary(e)}); planning without them.`);
+      }
+    }
     const plans: ObjectPlan[] = [];
     for (const n of selected) {
       const d = describes.get(n);

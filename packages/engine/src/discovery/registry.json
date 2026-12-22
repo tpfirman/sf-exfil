@@ -106,6 +106,10 @@
     "SetupAuditTrail",
     "KnowledgeArticleVersionHistory"
   ],
+  "historyParents": {
+    "$comment": "History objects whose parent the name patterns (XFieldHistory, X__History, XHistory) get wrong. Values list the parent object(s).",
+    "ActivityFieldHistory": ["Task", "Event"]
+  },
   "systemObjects": [
     "ActiveFeatureLicenseMetric",
     "ActivePermSetLicenseMetric",
