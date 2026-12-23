@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
-import { type ProgressModel, summarise } from '../progress.js';
+import { useEffect, useMemo, useState } from 'react';
+import { type ProgressModel, sinceActivity, summarise } from '../progress.js';
+import { ActivityLog } from './ActivityLog.js';
 import type { RunSnapshot } from '../types.js';
 import { Alert, Button, fmt, Meter } from './ui.js';
 
@@ -25,6 +26,17 @@ export function ProgressStep(props: {
   const [onlyActive, setOnlyActive] = useState(false);
   const s = summarise(model);
   const state = model.state ?? run.state;
+  const live = state === 'running' || state === 'pausing';
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [live]);
+  const quiet = live ? sinceActivity(model, now) : null;
+  const api = model.api;
+  const apiPct = api && api.max > 0 ? (api.used / api.max) * 100 : null;
+  const nearFloor = apiPct !== null && api ? 100 - apiPct - api.floorPct < 10 : false;
   const total = model.plan?.objects ?? 0;
   const rows = useMemo(() => {
     const order = { started: 0, failed: 1, paused: 2, done: 3, skipped: 4 } as const;
@@ -88,6 +100,23 @@ export function ProgressStep(props: {
             <Meter value={model.files.done} max={model.files.total || 1} label="Files downloaded" />
           </div>
         ) : null}
+        {api && apiPct !== null ? (
+          <div className="stat">
+            <div className="stat-label">API calls today (whole org)</div>
+            <div className="stat-value">{Math.round(apiPct)}%</div>
+            <div className="stat-sub">
+              {fmt(api.used)} of {fmt(api.max)} · pauses below {api.floorPct}% left
+            </div>
+            <Meter value={api.used} max={api.max} label="Daily API calls used" warn={nearFloor} />
+          </div>
+        ) : null}
+        {quiet ? (
+          <div className={`stat${quiet.stale ? ' stat-stale' : ''}`}>
+            <div className="stat-label">Last activity</div>
+            <div className="stat-value">{quiet.text}</div>
+            <div className="stat-sub">{quiet.stale ? 'quiet for a while: see Activity below' : 'the export is working'}</div>
+          </div>
+        ) : null}
       </div>
 
       {model.warnings.map((w) => (
@@ -95,6 +124,8 @@ export function ProgressStep(props: {
           {w}
         </Alert>
       ))}
+
+      <ActivityLog logs={model.logs} logFile={model.logFile} />
 
       <div className="toolbar">
         <span className="muted">

@@ -95,4 +95,17 @@ describe('readBulk', () => {
     expect(calls).toBe(2);
     void conn;
   });
+
+  it('reports each poll of a job that is still running, with the time waited', async () => {
+    const { conn } = setup([{ csv: 'Id\n001A\n', next: null }], ['UploadComplete', 'InProgress', 'InProgress', 'JobComplete']);
+    const polls: Array<[string, number]> = [];
+    await collect(
+      readBulk(conn, { soql: 'SELECT Id FROM Account', sleep: noSleep, poll: { initialMs: 1000, factor: 2, maxMs: 3000 }, onPoll: (j, ms) => polls.push([j.state, ms]) }),
+    );
+    expect(polls).toEqual([
+      ['UploadComplete', 0],
+      ['InProgress', 1000],
+      ['InProgress', 3000],
+    ]);
+  });
 });

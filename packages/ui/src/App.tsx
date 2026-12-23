@@ -14,7 +14,7 @@ import { selectionFromProfile } from './selection.js';
 import type { OrgObject, Profile, RunSnapshot, Session } from './types.js';
 import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, type Step, toProfile } from './wizard.js';
 
-type Selection = Pick<Profile, 'preset' | 'objects' | 'exclude'>;
+type Selection = Pick<Profile, 'preset' | 'objects' | 'exclude' | 'history'>;
 const ACTIVE = new Set(['running', 'pausing']);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -25,6 +25,8 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
   const [objects, setObjects] = useState<OrgObject[] | null>(null);
   const [objectsError, setObjectsError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** Exact counts fetched on request (Choose data); null = Salesforce couldn't count it. */
+  const [exact, setExact] = useState<Map<string, number | null>>(new Map());
   const pendingSelection = useRef<Selection | null>(null);
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
   const [destination, setDestination] = useState(DEFAULT_DESTINATION);
@@ -49,6 +51,7 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
     let live = true;
     setObjects(null);
     setObjectsError(null);
+    setExact(new Map());
     api.objects(org).then(
       (r) => {
         if (!live) return;
@@ -109,15 +112,28 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
     };
   }, [api, follow]);
 
+  const countObjects = async (names: string[]): Promise<number> => {
+    if (!org || names.length === 0) return 0;
+    const r = await api.counts(org, names, options.includeDeleted);
+    setExact((m) => {
+      const next = new Map(m);
+      for (const [n, c] of Object.entries(r.counts)) next.set(n, c);
+      return next;
+    });
+    return r.apiCalls;
+  };
+
   const profile = useMemo(() => (org && objects ? toProfile(org, objects, selected, options, destination) : null), [org, objects, selected, options, destination]);
   const runActive = run !== null && ACTIVE.has(run.state);
 
-  const start = async (fresh: boolean) => {
+  const start = async (fresh: boolean, folder?: { outDir: string; password?: string }) => {
     if (!org || !profile) return;
     setStarting(true);
     setStartError(null);
     try {
-      const r = await api.startRun(org, profile, destination.encrypt ? password : undefined, fresh);
+      const r = folder
+        ? await api.resumeFolder(org, folder.outDir, folder.password)
+        : await api.startRun(org, profile, destination.encrypt ? password : undefined, fresh);
       lastSeq.current = 0;
       setModel(EMPTY_PROGRESS);
       setRun(r.run);
@@ -202,7 +218,18 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
           />
         ) : null}
         {step === 'data' ? (
-          <DataStep objects={objects} error={objectsError} selected={selected} onChange={setSelected} onBack={() => setStep('org')} onNext={() => setStep('options')} />
+          <DataStep
+            objects={objects}
+            error={objectsError}
+            selected={selected}
+            onChange={setSelected}
+            history={options.history}
+            onHistory={(history) => setOptions((o) => ({ ...o, history }))}
+            exact={exact}
+            onCount={countObjects}
+            onBack={() => setStep('org')}
+            onNext={() => setStep('options')}
+          />
         ) : null}
         {step === 'options' ? <OptionsStep value={options} onChange={setOptions} onBack={() => setStep('data')} onNext={() => setStep('destination')} /> : null}
         {step === 'destination' && org ? (
@@ -218,7 +245,7 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
           />
         ) : null}
         {step === 'review' && org && profile ? (
-          <ReviewStep api={api} org={org} profile={profile} starting={starting} startError={startError} onBack={() => setStep('destination')} onEditOptions={() => setStep('options')} onStart={(f) => void start(f)} />
+          <ReviewStep api={api} org={org} profile={profile} starting={starting} startError={startError} onBack={() => setStep('destination')} onEditOptions={() => setStep('options')} onExclude={(names) => setSelected((s) => new Set([...s].filter((n) => !names.includes(n))))} onStart={(f) => void start(f)} onResumeFolder={(outDir, pw) => void start(false, { outDir, ...(pw ? { password: pw } : {}) })} />
         ) : null}
         {step === 'progress' && run ? (
           <ProgressStep
@@ -231,7 +258,21 @@ export function App({ api, initialOrg = null }: { api: Api; initialOrg?: string 
             onReport={() => setStep('report')}
           />
         ) : null}
-        {step === 'report' && run ? <ReportStep api={api} run={run} onNew={() => setStep('org')} /> : null}
+        {step === 'report' && run ? (
+          <ReportStep
+            api={api}
+            run={run}
+            onNew={() => setStep('org')}
+            busy={runBusy}
+            error={runError}
+            onRetry={() => {
+              lastSeq.current = 0;
+              setModel(EMPTY_PROGRESS);
+              setStep('progress');
+              void control(api.resume, true);
+            }}
+          />
+        ) : null}
       </main>
     </div>
   );

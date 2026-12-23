@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { type OrgInfo, type RunConfig, type RunDeps, type RunResult, SafeConnection } from '@sf-exfil/engine';
+import { type OrgInfo, type RunConfig, type RunDeps, type RunResult, runExport, SafeConnection } from '@sf-exfil/engine';
 import { FakeOrg, fields, makeRecords, NO_WAIT } from '@sf-exfil/engine/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type ServerDeps } from './app.js';
@@ -242,6 +242,19 @@ describe('orgs, objects and plan', () => {
     expect(r.objects.find((o: { name: string }) => o.name === 'Account')).toMatchObject({ exportable: true, businessDefault: true });
   });
 
+  it('counts objects exactly on request, only ones the org has, and only for a session', async () => {
+    const { app, call } = setup();
+    const r = await call('POST', '/api/orgs/dev/counts', { objects: ['Account', 'Contact'] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ counts: { Account: 3, Contact: 2 }, apiCalls: expect.any(Number) });
+    const bad = await call('POST', '/api/orgs/dev/counts', { objects: ['Account', 'Nope__c'] });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toMatch(/Nope__c/);
+    expect((await call('POST', '/api/orgs/dev/counts', { objects: [] })).statusCode).toBe(400);
+    const anon = await app.inject({ method: 'POST', url: '/api/orgs/dev/counts', headers: { host: HOST }, payload: { objects: ['Account'] } });
+    expect(anon.statusCode).toBe(401);
+  });
+
   it('plans an export without writing anything', async () => {
     const r = await setup().call('POST', '/api/plan', { org: 'dev', profile: profile() });
     expect(r.statusCode).toBe(200);
@@ -250,6 +263,26 @@ describe('orgs, objects and plan', () => {
     expect(body.budgetProblem).toBeNull();
     expect(body.config.outDir).toBe(path.join(dir, 'out'));
     await expect(readFile(path.join(dir, 'out', 'dev.sqlite'))).rejects.toThrow();
+  });
+
+  it('checks read access to every planned object', async () => {
+    const t = setup();
+    const ok = (await t.call('POST', '/api/orgs/dev/access', { profile: profile() })).json();
+    expect(ok).toMatchObject({ checked: 2, failures: [], apiCalls: 1, ok: true });
+    const contact = t.o.objects.get('Contact');
+    if (contact) contact.queryError = { status: 403, errorCode: 'INSUFFICIENT_ACCESS', message: 'insufficient access rights on object id' };
+    const bad = (await t.call('POST', '/api/orgs/dev/access', { profile: profile() })).json();
+    expect(bad.ok).toBe(false);
+    expect(bad.failures).toEqual([{ object: 'Contact', errorCode: 'INSUFFICIENT_ACCESS', message: 'insufficient access rights on object id' }]);
+    // Like every API route, it needs a session token.
+    expect((await t.app.inject({ method: 'POST', url: '/api/orgs/dev/access', headers: { host: HOST }, payload: { profile: profile() } })).statusCode).toBe(401);
+  });
+
+  it('blocks the access check when the user lacks API access', async () => {
+    const t = setup();
+    (t.o.perms as Record<string, boolean>)['PermissionsApiEnabled'] = false;
+    const r = (await t.call('POST', '/api/orgs/dev/access', { profile: profile() })).json();
+    expect(r).toMatchObject({ apiEnabled: false, ok: false });
   });
 
   it('rejects an invalid profile', async () => {
@@ -267,6 +300,56 @@ describe('orgs, objects and plan', () => {
 });
 
 describe('runs', () => {
+  it('shows an interrupted export in the chosen folder and resumes it with its own settings', async () => {
+    const { call, runs, o } = setup();
+    // An export started earlier (say from the CLI) and paused.
+    const earlier: RunConfig = { preset: 'none', objects: ['Account', 'Contact'], writer: 'sqlite', outDir: path.join(dir, 'out'), baseName: 'dev', files: { enabled: false } };
+    const ac = new AbortController();
+    const paused = await runExport(earlier, {
+      conn: new SafeConnection(o.transport, { apiVersion: '62.0', retry: NO_WAIT }),
+      org: ORG,
+      toolVersion: '0.0.0-test',
+      cacheDir: path.join(dir, 'cache'),
+      signal: ac.signal,
+      tuning: { restPageSize: 1, sleep: async () => {} },
+      onEvent: (e) => e.type === 'progress' && ac.abort(),
+    });
+    expect(paused.status).toBe('paused');
+
+    // The wizard's settings differ (files on, CSV), so starting them would discard it.
+    const plan = (await call('POST', '/api/plan', { org: 'dev', profile: profile({ writer: 'csv-zip', baseName: 'dev' }) })).json();
+    expect(plan.resume).toMatchObject({ found: true, resumable: false, sameOrg: true, resumableAsIs: true, encrypted: false, status: 'paused' });
+    expect(plan.resume.reason).toMatch(/settings changed \(.*writer.*\)/);
+    expect(JSON.stringify(plan.resume)).not.toContain(dir);
+
+    expect((await call('POST', '/api/runs/resume-folder', { org: 'dev', outDir: 'relative/out' })).statusCode).toBe(400);
+    expect((await call('POST', '/api/runs/resume-folder', { org: 'dev', outDir: path.join(dir, 'nothing-here') })).statusCode).toBe(400);
+    const started = await call('POST', '/api/runs/resume-folder', { org: 'dev', outDir: path.join(dir, 'out') });
+    expect(started.statusCode).toBe(202);
+    await runs.settled();
+    const cur = (await call('GET', '/api/runs/current')).json().run;
+    expect(cur.state).toBe('complete');
+    expect(cur.config).toMatchObject({ writer: 'sqlite', files: { enabled: false } });
+    expect(cur.result.manifest.run.resumed).toBe(true);
+  });
+
+  it('retries a partial run from the report', async () => {
+    let n = 0;
+    const runExport = vi.fn(async (): Promise<RunResult> => {
+      n++;
+      const status = n === 1 ? 'partial' : 'complete';
+      return { status, manifest: { run: n === 1 ? { retryUntil: '2099-01-01T00:00:00Z' } : {} } as RunResult['manifest'], outputs: [] };
+    });
+    const { call, runs } = setup({ runExport });
+    await call('POST', '/api/runs', { org: 'dev', profile: profile() });
+    await runs.settled();
+    expect((await call('GET', '/api/runs/current')).json().run.state).toBe('partial');
+    expect((await call('POST', '/api/runs/current/resume')).statusCode).toBe(200);
+    await runs.settled();
+    expect((await call('GET', '/api/runs/current')).json().run.state).toBe('complete');
+    expect(runExport).toHaveBeenCalledTimes(2);
+  });
+
   it('runs a real export end to end and streams its events', async () => {
     const { call, runs } = setup();
     const start = await call('POST', '/api/runs', { org: 'dev', profile: profile() });
@@ -281,6 +364,10 @@ describe('runs', () => {
     const events = sse.body.split('\n\n').filter(Boolean).map((b) => JSON.parse(b.split('\n').find((l) => l.startsWith('data: '))?.slice(6) ?? 'null'));
     expect(events[0]).toEqual({ type: 'state', state: 'running' });
     expect(events.some((e) => e.type === 'object' && e.status === 'done')).toBe(true);
+    // The live console's feed: log lines (info and up) and API usage.
+    expect(events.some((e) => e.type === 'log' && e.level === 'info' && /^Phase: export$/.test(e.msg))).toBe(true);
+    expect(events.some((e) => e.type === 'log' && e.level === 'debug')).toBe(false);
+    expect(events.some((e) => e.type === 'api')).toBe(true);
     expect(events.at(-1)).toEqual({ type: 'state', state: 'complete' });
     const later = await call('GET', `/api/runs/current/events?after=${cur.lastSeq - 1}`);
     expect(later.body.match(/^id: /gm)).toHaveLength(1);

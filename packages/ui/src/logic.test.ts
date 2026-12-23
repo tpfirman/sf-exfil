@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createApi, parseBlock } from './api.js';
-import { MIN_PASSWORD_LENGTH as ENGINE_MIN } from '@sf-exfil/engine';
+import { applyHistoryRule as engineHistoryRule, MIN_PASSWORD_LENGTH as ENGINE_MIN } from '@sf-exfil/engine';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from './components/DestinationStep.js';
-import { EMPTY_PROGRESS, reduceEvent, summarise } from './progress.js';
-import { presetNames, profileSelection, selectionFromProfile } from './selection.js';
+import { EMPTY_PROGRESS, MAX_LOG_LINES, reduceEvent, reduceEventAt, sinceActivity, summarise } from './progress.js';
+import { applyHistoryRule, presetNames, profileSelection, selectionFromProfile } from './selection.js';
 import { bootSession, SESSION_KEY } from './session.js';
 import type { OrgObject, StreamEvent } from './types.js';
-import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, parseTypes, toProfile } from './wizard.js';
+import { DEFAULT_DESTINATION, DEFAULT_OPTIONS, fromProfile, modifiedSinceValue, parseTypes, toProfile } from './wizard.js';
 
 const obj = (name: string, over: Partial<OrgObject> = {}): OrgObject => ({
   name,
@@ -25,6 +25,30 @@ const OBJECTS: OrgObject[] = [
   obj('AccountShare', { category: 'system', businessDefault: false }),
   obj('UserRecordAccess', { category: 'unsupported', businessDefault: false, exportable: false }),
 ];
+
+const WITH_HISTORY: OrgObject[] = [
+  ...OBJECTS,
+  obj('AccountHistory', { category: 'history', historyOf: ['Account'] }),
+  obj('Invoice__History', { category: 'history', historyOf: ['Invoice__c'] }),
+  obj('OrphanHistory', { category: 'history' }),
+];
+
+describe('field history rule', () => {
+  it.each([
+    ['preset', ['Account', 'Invoice__History']],
+    ['selected', ['Account', 'Invoice__History', 'OrphanHistory']],
+    ['selected', ['Contact']],
+    ['none', ['Account', 'AccountHistory']],
+  ] as const)('matches the engine for %s on %j', (rule, sel) => {
+    expect([...applyHistoryRule(WITH_HISTORY, sel, rule)].sort()).toEqual([...engineHistoryRule(WITH_HISTORY, sel, rule)].sort());
+  });
+
+  it('applies the rule when reading a profile, and leaves history objects out of the saved one', () => {
+    const sel = selectionFromProfile(WITH_HISTORY, { preset: 'business', history: 'selected', exclude: ['Invoice__c'] });
+    expect([...sel].sort()).toEqual(['Account', 'AccountHistory', 'Contact']);
+    expect(profileSelection(WITH_HISTORY, sel, 'selected')).toEqual({ preset: 'business', exclude: ['Invoice__c'], history: 'selected' });
+  });
+});
 
 describe('selection', () => {
   it('applies presets the way the engine does', () => {
@@ -57,7 +81,7 @@ describe('wizard ⇄ profile', () => {
       OBJECTS,
       new Set(['Account']),
       { ...DEFAULT_OPTIONS, includeDeleted: true, columnMode: 'text', safetyFloorPct: 30, files: { ...DEFAULT_OPTIONS.files, maxSizeMb: '1.5', includeTypes: 'pdf, .png pdf', excludeTypes: '' } },
-      { writer: 'csv-zip', outDir: ' ~/Backups ', baseName: '', encrypt: true },
+      { writer: 'csv-zip', outDir: ' ~/Backups ', baseName: '', encrypt: true, prune: true },
     );
     expect(p).toEqual({
       targetOrg: 'dev',
@@ -75,8 +99,39 @@ describe('wizard ⇄ profile', () => {
     expect(JSON.stringify(p)).not.toMatch(/password/i);
     const back = fromProfile(p);
     expect(back.options.files.maxSizeMb).toBe('1.5');
-    expect(back.destination).toEqual({ writer: 'csv-zip', outDir: '~/Backups', baseName: '', encrypt: true });
+    expect(back.destination).toEqual({ writer: 'csv-zip', outDir: '~/Backups', baseName: '', encrypt: true, prune: false });
     expect(toProfile('dev', OBJECTS, new Set(['Account']), back.options, back.destination)).toEqual(p);
+  });
+
+  it('saves a log level other than the default, and reads it back', () => {
+    const sel = new Set(['Account']);
+    expect(toProfile('dev', OBJECTS, sel, DEFAULT_OPTIONS, DEFAULT_DESTINATION).logging).toBeUndefined();
+    const p = toProfile('dev', OBJECTS, sel, { ...DEFAULT_OPTIONS, logLevel: 'debug' }, DEFAULT_DESTINATION);
+    expect(p.logging).toEqual({ level: 'debug' });
+    expect(fromProfile(p).options.logLevel).toBe('debug');
+    expect(fromProfile({}).options.logLevel).toBe('info');
+  });
+
+  it('saves "modified since" as a date or a period, and only when complete', () => {
+    const sel = new Set(['Account']);
+    const with_ = (modified: typeof DEFAULT_OPTIONS.modified) => toProfile('dev', OBJECTS, sel, { ...DEFAULT_OPTIONS, modified }, DEFAULT_DESTINATION);
+    expect(with_(DEFAULT_OPTIONS.modified).modifiedSince).toBeUndefined();
+    expect(with_({ ...DEFAULT_OPTIONS.modified, mode: 'date', date: '2024-01-01' }).modifiedSince).toBe('2024-01-01');
+    expect(with_({ ...DEFAULT_OPTIONS.modified, mode: 'relative', amount: '18', unit: 'm' }).modifiedSince).toBe('18m');
+    expect(modifiedSinceValue({ ...DEFAULT_OPTIONS.modified, mode: 'relative', amount: '0' })).toBeUndefined();
+    expect(modifiedSinceValue({ ...DEFAULT_OPTIONS.modified, mode: 'date', date: '' })).toBeUndefined();
+    expect(fromProfile({ modifiedSince: '2y' }).options.modified).toMatchObject({ mode: 'relative', amount: '2', unit: 'y' });
+    expect(fromProfile({ modifiedSince: '2024-01-01' }).options.modified).toMatchObject({ mode: 'date', date: '2024-01-01' });
+    expect(fromProfile({}).options.modified.mode).toBe('off');
+  });
+
+  it('saves the "linked" files scope only when chosen, and reads it back', () => {
+    const sel = new Set(['Account']);
+    expect(toProfile('dev', OBJECTS, sel, DEFAULT_OPTIONS, DEFAULT_DESTINATION).files?.scope).toBeUndefined();
+    const p = toProfile('dev', OBJECTS, sel, { ...DEFAULT_OPTIONS, files: { ...DEFAULT_OPTIONS.files, scope: 'linked' } }, DEFAULT_DESTINATION);
+    expect(p.files?.scope).toBe('linked');
+    expect(fromProfile(p).options.files.scope).toBe('linked');
+    expect(fromProfile({}).options.files.scope).toBe('all');
   });
 
   it('turns files off cleanly and parses type lists', () => {
@@ -117,6 +172,28 @@ describe('progress model', () => {
     expect(m).toMatchObject({ state: 'paused', phase: 'export', warnings: ['careful'], pausedReason: 'Cancelled', files: { done: 1, total: 4 } });
     expect(summarise(m)).toEqual({ done: 1, failed: 1, running: 0, rows: 20 });
     expect(reduceEvent(m, { type: 'state', state: 'running' }).pausedReason).toBeNull();
+  });
+});
+
+describe('progress model: activity', () => {
+  it('keeps the newest log lines, API usage, the log file and the last activity time', () => {
+    let m = reduceEventAt(EMPTY_PROGRESS, { type: 'state', state: 'running' }, 'T0');
+    expect(m.lastActivityAt).toBeNull();
+    m = reduceEventAt(m, { type: 'plan', objects: 1, estimatedRecords: 1, resumed: false, logFile: '/l/run.log', budget: { apiCalls: 1, withOverhead: 2, bulkJobs: 0, breakdown: { describes: 0, rest: 1, bulk: 0, files: 0 } } }, 'T1');
+    expect(m).toMatchObject({ logFile: '/l/run.log', lastActivityAt: 'T1' });
+    for (let i = 0; i < MAX_LOG_LINES + 5; i++) m = reduceEventAt(m, { type: 'log', ts: `L${i}`, level: 'debug', msg: `m${i}` }, 'ignored');
+    expect(m.logs).toHaveLength(MAX_LOG_LINES);
+    expect(m.logs[0]).toEqual({ ts: 'L5', level: 'debug', msg: 'm5' });
+    expect(m.lastActivityAt).toBe(`L${MAX_LOG_LINES + 4}`);
+    m = reduceEventAt(m, { type: 'api', used: 5, max: 10, floorPct: 20 }, 'T2');
+    expect(m.api).toEqual({ used: 5, max: 10, floorPct: 20 });
+  });
+
+  it('says how long the run has been quiet', () => {
+    const m = { ...EMPTY_PROGRESS, lastActivityAt: '2026-12-22T00:00:00.000Z' };
+    expect(sinceActivity(EMPTY_PROGRESS, 0)).toBeNull();
+    expect(sinceActivity(m, Date.parse('2026-12-22T00:00:12.000Z'))).toEqual({ text: '12 s ago', stale: false });
+    expect(sinceActivity(m, Date.parse('2026-12-22T00:01:05.000Z'))).toEqual({ text: '1 min 5 s ago', stale: true });
   });
 });
 

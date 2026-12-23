@@ -49,6 +49,11 @@ export interface ObjectSink {
   commit(): Promise<{ rows: number }>;
   /** Discard staged data for this object. */
   abort(): Promise<void>;
+  /**
+   * Stop writing but keep the staged pages, so a later `beginObject` with `afterPage` continues
+   * them (the object failed or paused partway). Releases any per-object resources.
+   */
+  release(): Promise<void>;
 }
 
 export type RunRecord = {
@@ -68,6 +73,33 @@ export type FinalizeInput = {
   run: RunRecord;
   /** Folder of downloaded files (`<outDir>/files`), if any. */
   filesDir?: string;
+  /**
+   * The journal is kept so a re-run can retry what failed (a partial run). Writers keep what that
+   * retry needs, as far as it is safe: staged pages of `keepStages`, and for CSV the finished tables
+   * of an unencrypted run. Everything else staged is removed.
+   */
+  resumable?: boolean;
+  /** Objects whose staged pages must survive (failed objects of a resumable run). */
+  keepStages?: string[];
+};
+
+/** One object's outcome in this run, for the `_objects` table. */
+export type ObjectStatusEntry = {
+  object: string;
+  status: 'done' | 'failed' | 'not_exported';
+  rows: number | null;
+  error: string | null;
+};
+
+export type ObjectStatusInput = {
+  runId: string;
+  finishedAt: string;
+  entries: ObjectStatusEntry[];
+  /**
+   * Drop tables this tool created earlier (listed in `_objects`) for objects that are not part of
+   * this run. Without it they are kept and marked `not_selected`.
+   */
+  prune: boolean;
 };
 
 export type WriterCapabilities = {
@@ -86,13 +118,22 @@ export interface Writer {
   beginObject(schema: ObjectSchema, opts?: BeginOptions): Promise<ObjectSink>;
   /** Replace a metadata table (`_relationships`, `_files`, `_fields`) with these rows (all text). */
   writeMetaTable(name: MetaTable, columns: string[], rows: Cell[][]): Promise<void>;
+  /** Whether the output already holds a committed table for this object (from this or an earlier run). */
+  hasTable(object: string): Promise<boolean>;
+  /** Whether staged pages exist for this object (a resume can only continue them if they do). */
+  hasStage(object: string): Promise<boolean>;
+  /**
+   * Record each object's outcome in `_objects` (keeping when it last succeeded) and handle objects
+   * no longer in the run (see `prune`). Returns the tables that were dropped.
+   */
+  writeObjectStatus(input: ObjectStatusInput): Promise<string[]>;
   /** Finalise outputs (zip, encryption, run history). */
   close(input: FinalizeInput): Promise<string[]>;
   /** Release resources without finalising; staged state stays resumable. */
   dispose(): Promise<void>;
 }
 
-export type MetaTable = '_relationships' | '_files' | '_file_links' | '_fields';
+export type MetaTable = '_relationships' | '_files' | '_file_links' | '_fields' | '_objects';
 
 export type JsonSchema = Record<string, unknown>;
 

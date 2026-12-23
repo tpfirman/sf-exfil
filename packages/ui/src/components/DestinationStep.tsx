@@ -86,6 +86,17 @@ export function DestinationStep(props: {
         </Field>
       </div>
 
+      {value.writer !== 'csv-zip' ? (
+        <div className="card">
+          <Check
+            label="Remove data of objects no longer selected"
+            hint="The database is updated in place. With this on, tables an earlier run created for objects you've since deselected are dropped, and downloaded files no longer in the export are deleted. Off: they're kept and marked as not selected in the _objects table."
+            checked={value.prune}
+            onChange={(v) => set('prune', v)}
+          />
+        </div>
+      ) : null}
+
       <div className="card">
         <Check
           label="Encrypt the output"
@@ -118,7 +129,8 @@ export function DestinationStep(props: {
           <Alert kind="warning" title="Plaintext while the export runs">
             Until the export finishes, {value.writer === 'csv-zip' ? 'CSV parts and downloaded files' : 'downloaded files'} sit unencrypted in the output
             folder. They are only visible to you, and they are deleted at the end, but deleted files can be recovered from the disk. For sensitive
-            data, choose a folder on an encrypted disk.
+            data, choose a folder on an encrypted disk. The run log in <span className="mono">~/.sf-exfil/logs</span> is not encrypted either: it names
+            objects and records errors, but holds no record data (Options → Run log → Off writes none).
           </Alert>
         ) : null}
       </div>

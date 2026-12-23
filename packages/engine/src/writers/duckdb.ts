@@ -1,4 +1,5 @@
 import { mkdir, rm } from 'node:fs/promises';
+import { FILE_RECORDS_VIEW, fileRecordsViewSql } from './file-views.js';
 import path from 'node:path';
 import { makePrivate, PRIVATE_DIR } from '../util/private-fs.js';
 import type { DuckDBConnection, DuckDBInstance } from '@duckdb/node-api';
@@ -12,6 +13,7 @@ import {
   type MetaTable,
   type ObjectSchema,
   type ObjectSink,
+  type ObjectStatusInput,
   rowKey,
   type Writer,
   type WriterContext,
@@ -102,7 +104,11 @@ class DuckSink implements ObjectSink {
   }
 
   public async abort(): Promise<void> {
-    await this.conn.run(`DROP TABLE IF EXISTS ${quoteIdent(stageName(this.schema.object))}`);
+    await this.ddl.run(() => this.conn.run(`DROP TABLE IF EXISTS ${quoteIdent(stageName(this.schema.object))}`));
+    this.conn.closeSync();
+  }
+
+  public async release(): Promise<void> {
     this.conn.closeSync();
   }
 }
@@ -166,6 +172,7 @@ export class DuckDbWriter implements Writer {
 
   public async writeMetaTable(name: MetaTable, columns: string[], rows: Cell[][]): Promise<void> {
     const c = this.#main;
+    await c.run(`DROP VIEW IF EXISTS "${FILE_RECORDS_VIEW}"`);
     await c.run(`CREATE OR REPLACE TABLE ${quoteIdent(name)} (${columns.map((n) => `${quoteIdent(n)} VARCHAR`).join(', ')})`);
     const appender = await c.createAppender(name, 'main', CATALOG);
     try {
@@ -182,8 +189,85 @@ export class DuckDbWriter implements Writer {
     }
   }
 
+  async #tables(): Promise<string[]> {
+    const r = await this.#main.runAndReadAll(
+      `SELECT table_name FROM duckdb_tables() WHERE database_name = ${quoteLiteral(CATALOG)} AND schema_name = 'main'`,
+    );
+    return r.getRows().map((x) => String(x[0]));
+  }
+
+  public async hasTable(object: string): Promise<boolean> {
+    return (await this.#tables()).includes(object);
+  }
+
+  public async hasStage(object: string): Promise<boolean> {
+    return (await this.#tables()).includes(stageName(object));
+  }
+
+  public async writeObjectStatus(input: ObjectStatusInput): Promise<string[]> {
+    const c = this.#main;
+    const pruned: string[] = [];
+    await this.#ddl.run(async () => {
+      await c.run(`CREATE TABLE IF NOT EXISTS "_objects" (
+        object VARCHAR PRIMARY KEY, status_last_run VARCHAR, last_run_id VARCHAR, last_success_run_id VARCHAR,
+        last_success_at TIMESTAMP, "rows" BIGINT, error VARCHAR)`);
+      const tables = new Set(await this.#tables());
+      const count = async (o: string): Promise<number | null> => {
+        if (!tables.has(o)) return null;
+        const r = await c.runAndReadAll(`SELECT count(*)::BIGINT FROM ${quoteIdent(o)}`);
+        return Number(r.getRows()[0]?.[0] ?? 0);
+      };
+      const prev = new Map<string, { run: string | null; at: string | null }>();
+      const existing = await c.runAndReadAll(`SELECT object, last_success_run_id, CAST(last_success_at AS VARCHAR) FROM "_objects"`);
+      for (const [o, run, at] of existing.getRows()) prev.set(String(o), { run: run === null ? null : String(run), at: at === null ? null : String(at) });
+
+      const put = async (object: string, status: string, rows: number | null, error: string | null, success: { run: string | null; at: string | null }) => {
+        const p = await c.prepare(`INSERT OR REPLACE INTO "_objects" VALUES ($1, $2, $3, $4, $5::TIMESTAMP, $6, $7)`);
+        p.bindVarchar(1, object);
+        p.bindVarchar(2, status);
+        p.bindVarchar(3, input.runId);
+        if (success.run === null) p.bindNull(4);
+        else p.bindVarchar(4, success.run);
+        if (success.at === null) p.bindNull(5);
+        else p.bindVarchar(5, success.at);
+        if (rows === null) p.bindNull(6);
+        else p.bindBigInt(6, BigInt(rows));
+        if (error === null) p.bindNull(7);
+        else p.bindVarchar(7, error);
+        await p.run();
+      };
+      const inRun = new Set<string>();
+      for (const e of input.entries) {
+        inRun.add(e.object);
+        const done = e.status === 'done';
+        const success = done ? { run: input.runId, at: input.finishedAt } : (prev.get(e.object) ?? { run: null, at: null });
+        await put(e.object, e.status, done ? e.rows : await count(e.object), e.error, success);
+      }
+      for (const [object, success] of prev) {
+        if (inRun.has(object)) continue;
+        if (input.prune) {
+          if (tables.has(object)) pruned.push(object);
+          await c.run(`DROP TABLE IF EXISTS ${quoteIdent(object)}`);
+          const d = await c.prepare(`DELETE FROM "_objects" WHERE object = $1`);
+          d.bindVarchar(1, object);
+          await d.run();
+        } else {
+          await put(object, 'not_selected', await count(object), null, success);
+        }
+      }
+    });
+    return pruned;
+  }
+
   public async close(input: FinalizeInput): Promise<string[]> {
     const c = this.#main;
+    // Leftover staging, except what a resumable (partial) run still needs.
+    const keep = new Set(input.resumable ? (input.keepStages ?? []).map(stageName) : []);
+    await this.#ddl.run(async () => {
+      for (const t of await this.#tables()) {
+        if ((t.startsWith('_stage_') || t.startsWith('_new_')) && !keep.has(t)) await c.run(`DROP TABLE IF EXISTS ${quoteIdent(t)}`);
+      }
+    });
     const r = input.run;
     const prep = await c.prepare(`INSERT OR REPLACE INTO "_runs" VALUES ($1, $2::TIMESTAMP, $3::TIMESTAMP, $4, $5, $6, $7, $8, $9)`);
     prep.bindVarchar(1, r.runId);
@@ -200,6 +284,9 @@ export class DuckDbWriter implements Writer {
     m.bindVarchar(1, r.runId);
     m.bindVarchar(2, JSON.stringify(input.manifest));
     await m.run();
+    const tables = await this.#tables();
+    await c.run(`DROP VIEW IF EXISTS "${FILE_RECORDS_VIEW}"`);
+    if (tables.includes('_files')) await c.run(fileRecordsViewSql(tables.includes('_file_links')));
     await c.run('CHECKPOINT');
     await this.dispose();
     await makePrivate(`${this.outputPath}.wal`);

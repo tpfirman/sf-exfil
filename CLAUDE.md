@@ -56,7 +56,9 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
   - `countUnreliable` lists objects whose `COUNT()` disagrees with `SELECT` (`DeleteEvent`, `RecordType`). The manifest records the note as `countNote`.
 - The planner's `COUNT()` is advisory. Any `ApiError` (including a 500 from `COUNT()` on `RecordActionHistory`) leaves the count unknown instead of stopping the run.
 - Categories are standard, custom, managed (namespace from `ns__X__c`), history (included in "business"), system (hidden), and bigObject, external and unsupported (never exported).
-- `ContentDocumentLink` is never exported as a plain object. The files pipeline queries it in LinkedEntityId batches.
+- `ContentDocumentLink` can only be queried filtered on `ContentDocumentId`. The registry's `drivenBy` marks it, the planner gives it `api: 'driven'`, and `query/driven.ts` pages ContentDocument IDs (keyset) and queries 200 at a time (checkpoint `{kind: 'driven', lastKeyId}`). No `COUNT()` is possible, so `expected` is null with a `countNote`. The files pipeline uses the same reader for `_file_links`.
+- History parents: `classifyAll` sets `historyOf` on `history` objects from their name (`XFieldHistory`/`XHistory` → `X`, `X__History` → `X__c`), only when that object exists. The registry's `historyParents` covers exceptions (`ActivityFieldHistory` → Task, Event). `applyHistoryRule` (`cfg.history`: `preset`/`selected`/`none`) runs in `planExport` after preset/objects/exclude; the UI's `selection.ts` keeps a copy that `logic.test.ts` checks against the engine.
+- `exactCounts` (discovery/describe.ts) counts 25 objects per `composite/batch` call; a failed sub-request gives `null`. The planner's uncounted pass and the UI's `POST /api/orgs/:org/counts` (names checked against the org's exportable objects, at most 2,000) use it.
 - `SafeConnection` reads the `Sforce-Limit-Info: api-usage=N/M` header on every response, so `SafetyFloor` tracks usage without spending calls on `/limits`. The parser must not match `per-app-api-usage`.
 - REST GET URLs are limited to about 16k, so a REST SOQL query must stay under `REST_SOQL_MAX` (12k). Bulk allows 100k. `splitFieldGroups` splits wide objects into groups that each start with Id.
 
@@ -67,10 +69,11 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
 - Setup objects with a `DurableId` field (`ApexPageInfo`, `AppDefinition`) give every row the placeholder Id `000000000000000AAA`. The planner sets `idIsKey: false`, so they are read unordered and written with `key: null` (no dedupe).
 - Bulk 2.0 pages (`maxRecords`, default 25k) are buffered and yielded whole with `nextLocator`. A body-stream failure refetches the same page. Use `stream.pipeline`, not `.pipe()`, or source errors hang the parser.
 - The planner uses REST below 50k approximate records, when the count is unknown, or when Bulk is unsupported. It switches to Bulk when the REST URL would be too long. It reports a `PlanProblem` (field `problem`) when an object is too wide for one query.
+- `cfg.modifiedSince` (`util/cutoff.ts`): a date or a `Nd/Nm/Ny` period, resolved in `planExport` (relative to the resumed run's `startedAt` on resume, so the window doesn't slide). `planObject` adds `<LastModifiedDate|SystemModstamp|CreatedDate> >= <literal>` to `where` (parenthesised with any `requiredFilter`), so the count, REST and Bulk all filter. The literal comes from a `Date`, never user text. Plans record `cutoffField` or `cutoffNote`; the manifest gets `cutoff`. Only fields the describe doesn't mark `filterable: false` count (ActivityFieldHistory and RecordActionHistory have none); the registry's `cutoffUnsupported` lists objects that refuse the filter anyway (DataEncryptionKey). Driven objects are read in full. Linked-scope files follow the records and get no date filter of their own. The describe cache keeps `filterable`; bump `cache.ts`'s `VERSION` whenever `trimDescribe` gains a property.
 - Deferred: the CSV fast path (piping Bulk CSV straight into the zip writer). Today everything is parsed and re-stringified.
 
 ## Writers
-- Interface: `open`, then `beginObject(schema, {afterPage, rowsSoFar})` returning a sink with `writePage(batch)`, which returns a page sequence number. Write that number to the journal. Then `commit()` (an atomic swap that replaces the previous table) or `abort()`, then `writeMetaTable`, then `close({manifest, run, filesDir})`. `dispose()` closes without finalising and leaves the state resumable.
+- Interface: `open`, then `beginObject(schema, {afterPage, rowsSoFar})` returning a sink with `writePage(batch)`, which returns a page sequence number. Write that number to the journal. Then `commit()` (an atomic swap that replaces the previous table), `abort()` (drop the staging) or `release()` (keep it for a later `afterPage` begin), then `writeMetaTable`, `writeObjectStatus`, then `close({manifest, run, filesDir, resumable, keepStages})`. `close` drops leftover `_stage_*`/`_new_*` except `keepStages` of a resumable run. `hasTable`/`hasStage` tell the runner what the output still holds. `dispose()` closes without finalising and leaves the state resumable.
 - Resume model: pages are durable once `writePage` returns. On resume, `afterPage` drops staged pages after the last journalled page.
   - CSV uses page files under `.sf-exfil/csv-parts`.
   - SQLite and DuckDB use a `_stage_<Object>` table with a `_page` column.
@@ -93,9 +96,15 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
 
 ## Runner (engine/src/runner/run.ts)
 - `runExport(cfg, deps)` runs these phases: preflight (permissions, `/limits`), discovery (classify and approximate counts), selection (preset, plus `objects`, minus `exclude`), describes (cached in `~/.sf-exfil/cache`), planning and budget, journal and writer, an object pool (N=4), files, then finalise.
-- Journal `<outDir>/.sf-exfil/run.db`: a re-run resumes when the config hash (excluding concurrency) and org match and the last run was `running` or `paused`. A completed run deletes `.sf-exfil/`.
+- Journal `<outDir>/.sf-exfil/run.db` (`runner/journal.ts`, helpers in `runner/resume.ts`). Every run is a full pull; resume only finishes an unfinished run.
+  - `journal.assess()` decides, `journal.begin()` applies. A run resumes when the hash of `resumeKey(cfg)` (the config minus `concurrency` and `prune`) and the org match, and the last run was `running` or `paused`, or `partial` less than 7 days (`PARTIAL_RESUME_WINDOW_MS`) after it started. Otherwise it starts fresh and reports the reason (`resumeNote` in the plan event and manifest, plus a warning).
+  - The journal stores the full config and the resolved object list. `runExport` peeks at the journal read-only first, so a resumed run plans the stored list (`planExport(cfg, deps, { objects })`); objects new since are reported, gone ones are `notExported`.
+  - A complete run deletes `.sf-exfil/`. A partial run with failed objects or files keeps it (`retryUntil` in the manifest). One where only `notExported` made it partial doesn't.
+  - `.sf-exfil/lock` (`util/lock.ts`) stops two exports sharing a folder; a lock from a dead process on this host is taken over.
+  - `sf exfil run --resume <dir>` and the UI's `POST /api/runs/resume-folder` run with the journal's stored config (cold resume). `sf exfil status -d <dir>` and `/plan`'s `resume` read it via `inspectResume`/`checkResume`.
+- **Staging invariant: staged pages and the journal's checkpoint are only ever dropped together** (`sink.abort()` + `journal.resetObject()`). A failed object keeps both (`sink.release()`) so its retry, in the same run (one extra pass over failed objects) or a re-run, continues after the last good page. Only a failed/expired Bulk job or the Bulk→REST fallback restarts an object. Before continuing, the runner checks `writer.hasStage()` and restarts if the staging is gone; a `done` object is skipped only if `writer.hasTable()` (an encrypted CSV export keeps no plaintext between runs, so its done objects are re-exported). Losing this invariant once silently dropped pages on resume; `run.test.ts` "keeps every page of an object that failed midway" guards it.
 - Error policy:
-  - Per-object errors fail that object only, and the run becomes `partial`.
+  - Per-object errors fail that object only, and the run becomes `partial`. So do failed file downloads.
   - Auth, daily-limit, write-blocked and retry-exhausted network errors, the safety floor and cancel all set the run to `paused`. The writer is disposed (not closed), so the output stays resumable.
   - An expired Bulk job (404, or older than 6.5 days) restarts the object.
   - Bulk "not supported" falls back to REST.
@@ -105,8 +114,22 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
   - The files stage repeats the check after listing (`ctx.apiHeadroom`).
   - In `run.test.ts`, the fake org has a 10M allowance because its fake million-record counts with 3-record Bulk pages produce honestly huge estimates.
 - Never `break` out of a source loop on the final page. Let the generator finish so it deletes its Bulk job.
-- The manifest (`manifest/manifest.ts`) records expected (exact `COUNT()`), exported, delta, API and reason, SOQL, skipped fields, `notExported`, warnings, budget and `apiCallsUsed`. Unencrypted runs also write `<base>.manifest.json`.
+- The manifest (`manifest/manifest.ts`) records expected (exact `COUNT()`), exported, delta, API and reason, SOQL, skipped fields, `notExported`, warnings, budget and `apiCallsUsed`, plus `run.resumeNote`/`run.retryUntil` and `pruned`/`prunedFiles`. Unencrypted runs also write `<base>.manifest.json`.
+- `_objects` (`writer.writeObjectStatus`): each object's status in the last run, its last full success, rows and error. A failed object's old table is kept. With `cfg.prune`, DB writers drop tables listed in `_objects` that aren't in this run (never tables sf-exfil didn't create), and `files/prune.ts` deletes files not in this run's `_files`. CSV writes a per-run `_objects.csv` and never prunes.
 - Tests: `test/fake-org.ts` is an in-memory org (describes, counts, keyset SOQL, Bulk jobs, and the `Sforce-Limit-Info` header). `runner/run.test.ts` covers resume, expiry, safety floor, failure isolation and the fallback.
+
+## Logging (engine/src/log, runner/activity.ts)
+- `runExport` wraps the run in `withRunLog`. It opens a per-run file log (`openRunLog`) at `stateDir()/logs/<logName>/run-<startISO>.log`: 0700 folder, 0600 file, sync writes, `.N.log` parts after `maxFileMB`, and the oldest runs beyond `retain` pruned.
+- **Log lines as events.** Lines at or above `deps.logEvents` (default info) are also sent as `{ type: 'log' }` events. The CLI passes `warn`, or `info` with `--verbose`. RunManager passes `info`, or `debug` when the file is at debug, and keeps log events in their own 2,000-entry ring buffer.
+- **Events as log lines.** The wrapper writes the existing events (phase, warning, object, paused) to the log marked `restates: true`, so consoles that already print those events skip them.
+- `cfg.logging` (`level`, `retain`, `maxFileMB`) is part of `RunConfig` but left out of `resumeKey`, like `concurrency` and `prune`.
+- Every line goes through `redact()` (session IDs, Bearer/OAuth, token parameters) before any sink sees it. That is a backstop: never log tokens, headers, request bodies or record values in the first place.
+- **Where the lines come from:**
+  - `SafeConnection.onRequest` reports each attempt and scheduled retry (method, resource without query, status or error code, ms). The object comes from `withLogObject` (AsyncLocalStorage), so concurrent objects are told apart without threading a logger through.
+  - Bulk `onPoll` and `onPageRetry` report job polls and page refetches.
+  - The `api` event is sent on every 1% change of the `Sforce-Limit-Info` usage; the log gets a line every 5%, plus a warning within 10 points of the floor.
+  - `Activity` and the heartbeat write "Still working: …" after 30 s with nothing at info or above (`tuning.heartbeat` in tests).
+- A sink that throws is ignored. A log that can't be opened becomes a warning, and the run carries on without it.
 
 ## Files pipeline (engine/src/files/pipeline.ts)
 - `createFilesStage()` is passed to `runExport` as `deps.files`, and runs when `cfg.files.enabled` is set.
@@ -119,15 +142,18 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
   - Attachments go to `files/Attachment/<ParentId>/<Id>_<safe name>`
   - ContentNote (`SNOTE`) is saved as `.html`.
 - Downloads stream to `.part` and are renamed on success, with SHA-256 and MD5 computed. The MD5 is compared with `ContentVersion.Checksum`.
-- Per-file state lives in the journal, so a resume skips finished files. A 4xx error fails that file only; auth, limit and network errors pause the run.
-- Metadata tables: `_files` (with `local_path`, `sha256`, `checksum_ok`) and `_file_links` (ContentDocumentLink queried as `ContentDocumentId IN (…)` in batches of 200).
+- Per-file state lives in the journal, so a resume skips finished files that are still on disk (an encrypted output moves them into its zip, so they're downloaded again). A 4xx error fails that file only; auth, limit and network errors pause the run.
+- Metadata tables: `_files` (with `local_path`, `sha256`, `checksum_ok`) and `_file_links` (ContentDocumentLink queried as `ContentDocumentId IN (…)` in batches of 200). The SQLite and DuckDB writers create the view `_file_records` (record → file, `writers/file-views.ts`) at close when `_files` exists, and drop it before replacing a meta table. CSV zips get `README-files.txt` instead. The manifest's `files.layout`/`files.tables` describe them.
+- `files.scope: 'linked'`: while objects export, the runner writes each page's IDs to the journal's `exported_id` table in the same transaction as the checkpoint (so they survive pause and resume; not for file objects or driven reads). The files stage reads all ContentDocumentLinks once (`selectLinkedDocuments`), keeps documents linked to an exported ID whose prefix isn't in `linkedIgnore` (default User, Group, ContentWorkspace, CollaborationGroup), and lists only their versions. Attachments are kept when `ParentId` was exported.
 - It warns if the user lacks "Query All Files". Stage warnings must go through the context `emit`, which routes them to the manifest.
 
 ## CLI (packages/plugin)
 - Commands:
-  - `exfil run`: a profile and/or flags (flags win). Ctrl+C pauses once, and a second press exits with 130. Exit codes: 0 complete, 2 partial, 3 paused.
+  - `exfil run`: a profile and/or flags (flags win). Ctrl+C pauses once, and a second press exits with 130. `SfCommand` installs its own SIGINT handler that exits at once, so `run` holds it back while the export runs. Exit codes: 0 complete, 2 partial, 3 paused.
   - `exfil objects list`
   - `exfil profile init`
+  - `exfil status -d <dir>`: what the folder's journal holds (no Salesforce calls).
+  - `exfil run --log-level`/`--log-retain`: the run log, prints its path at the start and the end.
   - `exfil diag`
 - Commands stay thin: profile parsing and validation (ajv) and `resolveProfile` defaults live in the engine, so the UI can reuse them.
   - Default output folder: `~/sf-exfil/{alias}`
@@ -138,13 +164,13 @@ Design source of truth: [docs/initial-Plan.md](docs/initial-Plan.md). Spike find
 - Local try-out: run `pnpm build` from the repo root, because the mise shims only work inside the repo. Then `sf exfil …` uses the linked plugin.
 
 ## Git workflow
-- One feature branch per milestone (for example `feat/discovery`), merged into `main` with `--no-ff`. **Never rebase. Never push unless asked.**
+- One feature branch per feature set (for example `feat/logging`), branched from `dev` and merged into `dev` with `--no-ff` (PRs into `dev` run no CI, so run `pnpm check` locally). `dev` goes to `main` in one PR, which runs CI. **Never rebase. Never push unless asked.**
 - `pnpm check` must pass before each commit.
 - Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 
 ## Status
 Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 screens, checked against `sfx-dev` in headless Chromium.
-- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (Linux, macOS, Windows) on pushes to main and on PRs, stub `exfil diag`
+- [x] M1.1 scaffold: monorepo, toolchain, CI matrix (Linux, macOS, Windows) on pushes to main and on PRs into main, stub `exfil diag`
 - [~] Phase 0 spikes ([docs/spikes.md](docs/spikes.md)): native modules, encryption, Bulk retention and signing are done. Org-dependent spikes are waiting for the user to log in to a Developer Edition org (`sf org login web -a sfx-dev`).
 - [x] SafeConnection, transport, retry (`engine/src/safe`, `engine/src/auth`, `engine/src/http`)
 - [x] Discovery, field filter, limits (`engine/src/discovery`, `fields`, `limits`)
@@ -182,6 +208,7 @@ Plan: Phase 0 + M1 (engine and CLI) are done. M2 (local web UI) is done: all 7 s
 - `planExport(cfg, deps)` (engine) is the Review screen's data, and `runExport` calls it. `checkBudget`'s verdict comes back as `budgetProblem`.
 - `listOrgs()` (engine/auth) maps `AuthInfo.listAllAuthorizations()` field by field. That call returns access tokens, and the test checks none leak.
 - Static files: `@fastify/static` registers the files that exist at startup. Client routes (no file extension) get `index.html`, and a missing asset is a 404. Rebuilding the UI means restarting the server.
+- `POST /api/orgs/:org/access` (Review's access check, blocks Start): plans the profile, then `checkAccess` (`discovery/access.ts`) probes each plan's own SOQL with `LIMIT 1` in composite batches of 25 (`COUNT()` when the query is too long for a URL; a driven object gets `<field> = '000000000000000AAA'`, which Salesforce requires and which matches nothing). Failures and missing API Enabled give `ok: false`.
 - The objects endpoint adds `exportable` (the engine's `isExportable`), because the browser can't import engine runtime code.
 - Visual check: `flatpak run org.chromium.Chromium --headless=new --remote-debugging-port=…`, driven over the DevTools protocol (Node 22 has `WebSocket`). Don't `pkill -f` a pattern that also appears in your own command line.
 

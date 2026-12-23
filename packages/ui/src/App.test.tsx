@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Api } from './api.js';
 import { App } from './App.js';
-import type { OrgObject, PlanSummary, Profile, RunSnapshot, StreamEvent } from './types.js';
+import type { AccessResult, OrgObject, PlanSummary, Profile, RunSnapshot, StreamEvent } from './types.js';
 
 afterEach(cleanup);
 
@@ -30,8 +30,10 @@ function fakeApi() {
     budget: { apiCalls: 12, withOverhead: 15, bulkJobs: 0, pctOfRemaining: 0.1, breakdown: { describes: 2, rest: 10, bulk: 0, files: 0 } },
     warnings: [],
     budgetProblem: null,
+    cutoff: null,
     permissions: null,
     apiRequests: { Max: 15000, Remaining: 14000 },
+    resume: { found: false },
   };
   const api = {
     session: vi.fn(async () => ({ version: '0.0.0', sfCli: 'sf', platform: 'linux' })),
@@ -45,9 +47,14 @@ function fakeApi() {
     objects: vi.fn(async () => ({ objects: OBJECTS })),
     defaults: vi.fn(async () => ({ outDir: '/home/u/sf-exfil/dev', baseName: 'dev', writer: 'sqlite' })),
     plan: vi.fn(async () => plan),
+    access: vi.fn(async (): Promise<AccessResult> => ({ checked: 1, failures: [], apiCalls: 1, apiEnabled: true, viewAllData: true, ok: true })),
     startRun: vi.fn(async (_org: string, profile: Profile, password?: string) => {
       started.push({ profile, ...(password ? { password } : {}) });
       run = { id: 'r1', org: 'dev', state: 'running', config, startedAt: 'now', lastSeq: 0 };
+      return { run };
+    }),
+    resumeFolder: vi.fn(async () => {
+      run = { id: 'r2', org: 'dev', state: 'running', config, startedAt: 'now', lastSeq: 0 };
       return { run };
     }),
     currentRun: vi.fn(async () => ({ run })),
@@ -75,7 +82,7 @@ function fakeApi() {
     openFolder: vi.fn(async () => ({ ok: true as const })),
     saveProfile: vi.fn(async (_n: string, p: Profile) => ({ profile: p })),
   };
-  return { api: api as unknown as Api, raw: api, started };
+  return { api: api as unknown as Api, raw: api, started, plan };
 }
 
 /** Every step has the same Back/Next bar above and below its content; alternate which one we use. */
@@ -127,6 +134,7 @@ describe('UI wizard', () => {
     expect(profile).toMatchObject({ targetOrg: 'dev', preset: 'none', objects: ['Account'], writer: 'sqlite', encrypt: true });
     expect(JSON.stringify(profile)).not.toContain('correct horse');
 
+    await screen.findByText(/All 1 objects can be read/);
     expect(screen.getAllByRole('button', { name: /Start export/ })).toHaveLength(2);
     await act(async () => next(/Start export/));
     await screen.findByRole('heading', { name: 'Report' });
@@ -136,6 +144,103 @@ describe('UI wizard', () => {
     screen.getByRole('cell', { name: 'Account' });
     fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
     expect(raw.openFolder).toHaveBeenCalledWith();
+  });
+
+  it('offers to resume an earlier export in the folder with its own settings', async () => {
+    const { api, raw, plan } = fakeApi();
+    plan.resume = {
+      found: true,
+      resumable: false,
+      reason: 'The export settings changed (writer), so it starts over.',
+      status: 'paused',
+      startedAt: '2026-12-20T01:00:00Z',
+      objects: { total: 10, done: 4, failed: 1, pending: 5 },
+      files: { done: 0, failed: 0 },
+      sameOrg: true,
+      encrypted: false,
+      writer: 'duckdb',
+      resumableAsIs: true,
+    };
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole('radio', { name: /dev/ }));
+    await screen.findByText(/14,000 of 15,000/);
+    next(/Next: choose data/);
+    await screen.findByText(/objects selected/);
+    next(/Next: options/);
+    next(/Next: destination/);
+    next(/Next: review/);
+    await screen.findByText(/An earlier export in this folder will be replaced/);
+    screen.getByText(/4 of 10 objects done, 1 failed/);
+    screen.getByText(/settings changed \(writer\)/);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /Resume that export with its own settings/ })));
+    expect(raw.resumeFolder).toHaveBeenCalledWith('dev', '/home/u/sf-exfil/dev', undefined);
+    expect(raw.startRun).not.toHaveBeenCalled();
+  });
+
+  it('says when starting continues an earlier export', async () => {
+    const { api, plan } = fakeApi();
+    plan.resume = {
+      found: true,
+      resumable: true,
+      status: 'partial',
+      startedAt: '2026-12-20T01:00:00Z',
+      objects: { total: 10, done: 9, failed: 1, pending: 0 },
+      files: { done: 0, failed: 0 },
+      sameOrg: true,
+      encrypted: false,
+      writer: 'sqlite',
+      retryUntil: '2026-12-27T01:00:00Z',
+      resumableAsIs: true,
+    };
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole('radio', { name: /dev/ }));
+    await screen.findByText(/14,000 of 15,000/);
+    next(/Next: choose data/);
+    await screen.findByText(/objects selected/);
+    next(/Next: options/);
+    next(/Next: destination/);
+    next(/Next: review/);
+    await screen.findByText(/This continues an earlier export/);
+    screen.getByText(/finished with errors/);
+  });
+
+  it('blocks Start until every selected object can be read', async () => {
+    const { api, raw } = fakeApi();
+    const denied: AccessResult = {
+      checked: 2,
+      failures: [{ object: 'Contact', errorCode: 'INSUFFICIENT_ACCESS', message: 'insufficient access rights on object id' }],
+      apiCalls: 1,
+      apiEnabled: true,
+      viewAllData: true,
+      ok: false,
+    };
+    raw.access.mockResolvedValueOnce(denied).mockResolvedValueOnce(denied);
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole('radio', { name: /dev/ }));
+    await screen.findByText(/14,000 of 15,000/);
+    next(/Next: choose data/);
+    await screen.findByText(/objects selected/);
+    next(/Next: options/);
+    next(/Next: destination/);
+    next(/Next: review/);
+
+    await screen.findByText('Fix access before exporting');
+    screen.getByText('INSUFFICIENT_ACCESS');
+    const start = () => screen.getAllByRole('button', { name: /Start export/ }) as HTMLButtonElement[];
+    for (const b of start()) expect(b.disabled).toBe(true);
+
+    // Re-check: still denied.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Re-check' })));
+    await screen.findByText('Fix access before exporting');
+    expect(raw.access).toHaveBeenCalledTimes(2);
+
+    // Leave it out: the plan is made again without Contact, and the next check passes.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Leave out Contact' })));
+    await screen.findByText(/All 1 objects can be read/);
+    const [, profile] = raw.access.mock.calls.at(-1) as unknown as [string, Profile];
+    expect(profile.objects ?? []).not.toContain('Contact');
+    if (profile.preset && profile.preset !== 'none') expect(profile.exclude).toContain('Contact');
+    for (const b of start()) expect(b.disabled).toBe(false);
   });
 
   it('rejoins a run that is already going when the page loads', async () => {

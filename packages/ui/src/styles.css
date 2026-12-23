@@ -203,6 +203,9 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); width
 .groups { display: flex; flex-direction: column; gap: 0.6rem; }
 .group { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .group-head { display: flex; align-items: center; gap: 0.6rem; padding: 0.55rem 0.9rem; background: var(--surface-2); }
+.group-extra { margin-left: auto; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; font-size: 0.9em; }
+.group-extra select { font: inherit; }
+.count-exact { font-weight: 600; }
 .group-toggle { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; text-align: left; }
 .chev { display: inline-block; width: 1rem; color: var(--muted); }
 table.objects { width: 100%; border-collapse: collapse; font-size: 0.92em; background: var(--surface); }
@@ -211,6 +214,11 @@ table.objects th { color: var(--muted); font-weight: 550; font-size: 0.85em; bac
 table.objects .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.objects .col-check { width: 2.2rem; }
 table.objects tr.disabled td { color: var(--muted); }
+table.access-failures { width: 100%; border-collapse: collapse; font-size: 0.9em; margin: 0.5rem 0; }
+table.access-failures th, table.access-failures td { padding: 0.3rem 0.6rem; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
+table.access-failures th { font-weight: 550; font-size: 0.85em; }
+.access-ok { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.access-ok p { margin: 0; }
 .error-cell { color: var(--bad); max-width: 32rem; overflow-wrap: anywhere; }
 .progress-table, .panel > table.objects { border: 1px solid var(--border); border-radius: var(--radius); }
 
@@ -220,6 +228,31 @@ table.objects tr.disabled td { color: var(--muted); }
 .stat-label { color: var(--muted); font-size: 0.85em; }
 .stat-value { font-size: 1.6rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .stat-sub { color: var(--muted); font-size: 0.85em; }
+.stat-stale { border-color: var(--warn); background: var(--warn-soft); }
+.stat-stale .stat-value { color: var(--warn); }
+
+/* Live activity log */
+.activity { margin: 1rem 0; }
+.activity-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.activity-head h2 { margin: 0; margin-right: auto; }
+.chips { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.chip { font: inherit; font-size: 0.85em; border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 0.15rem 0.6rem; cursor: pointer; }
+.chip[aria-pressed='true'] { background: var(--accent-soft); color: var(--text); border-color: var(--accent); }
+.chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chip-count { font-variant-numeric: tabular-nums; opacity: 0.75; }
+.log { list-style: none; margin: 0.6rem 0 0; padding: 0.5rem 0.6rem; height: 16rem; overflow-y: auto; resize: vertical; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--mono); font-size: 0.8em; line-height: 1.45; }
+.log:focus-visible { outline: 2px solid var(--accent); }
+.log-line { white-space: pre-wrap; word-break: break-word; }
+.log-ts, .log-level { color: var(--muted); }
+.log-level { display: inline-block; min-width: 3.2em; text-transform: uppercase; }
+.log-object { color: var(--accent); }
+.log-object::before { content: '['; }
+.log-object::after { content: ']'; }
+.log-debug .log-msg { color: var(--muted); }
+.log-warn .log-level, .log-warn .log-msg { color: var(--warn); }
+.log-error .log-level, .log-error .log-msg { color: var(--bad); font-weight: 550; }
+.log-empty { color: var(--muted); }
+.activity-foot { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.4rem; min-height: 1.5rem; flex-wrap: wrap; }
 details.card summary { cursor: pointer; font-weight: 550; }
 ul.plain { margin: 0; padding-left: 1.1rem; }
 textarea.diag { font-family: var(--mono); font-size: 0.85em; }

@@ -108,4 +108,19 @@ describe('SafeConnection', () => {
     expect(Object.keys(conn)).not.toContain('transport');
     expect((conn as unknown as Record<string, unknown>)['transport']).toBeUndefined();
   });
+
+  it('reports each attempt and scheduled retry, without query strings', async () => {
+    const { t, conn } = setup();
+    t.on('GET', /query/, () => json([{ errorCode: 'SERVER_UNAVAILABLE', message: 'busy' }], 503), 1);
+    t.onJson('GET', /query/, { totalSize: 0, done: true, records: [] });
+    const seen: unknown[] = [];
+    conn.onRequest((e) => seen.push(e));
+    await conn.getData(`query?q=${encodeURIComponent('SELECT Id FROM Account')}`);
+    expect(seen).toEqual([
+      { kind: 'response', method: 'GET', resource: 'query', status: 503, ms: expect.any(Number), attempt: 0 },
+      { kind: 'retry', method: 'GET', resource: 'query', error: 'HTTP 503 SERVER_UNAVAILABLE', attempt: 1, retries: 6, delayMs: expect.any(Number) },
+      { kind: 'response', method: 'GET', resource: 'query', status: 200, ms: expect.any(Number), attempt: 1 },
+    ]);
+    expect(JSON.stringify(seen)).not.toContain('SELECT');
+  });
 });

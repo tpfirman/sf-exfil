@@ -3,7 +3,9 @@ name: ci
 on:
   push:
     branches: [main]
+  # Feature branches are staged in dev; CI runs on the PR from dev (or any branch) into main.
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
